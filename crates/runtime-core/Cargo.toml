@@ -1,0 +1,9 @@
+[package]
+name = "runtime-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Core runtime interfaces for a CPU-first inference runtime"
+
+[lib]
+path = "src/lib.rs"
