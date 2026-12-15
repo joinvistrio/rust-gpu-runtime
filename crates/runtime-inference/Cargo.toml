@@ -1,0 +1,18 @@
+[package]
+name = "runtime-inference"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+
+[features]
+default = []
+ggml-cuda-exec = ["dep:backend-nvidia", "backend-nvidia/ggml-cuda-exec"]
+
+[dependencies]
+backend-nvidia = { path = "../backend-nvidia", optional = true }
+runtime-model = { path = "../runtime-model" }
+runtime-reference = { path = "../runtime-reference" }
+
+[dev-dependencies]
+serde_json = "1"
+

@@ -3,3 +3,5 @@
 .claude/
 .openbot/
 target/
+__pycache__/
+*.pyc

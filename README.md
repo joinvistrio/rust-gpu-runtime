@@ -1,21 +1,60 @@
 # Rust GPU Inference MVP
 
-A CPU-first foundation for a Rust inference runtime. This initial workspace
-establishes project metadata and support policy; it does not yet implement
-model loading, inference, or a GPU backend.
+A correctness-first Rust inference prototype for one synthetic dense decoder.
+Model loading, CPU reference logits, greedy token generation and a local benchmark
+smoke harness are implemented. This is not a released GPU executor or a trained
+language model. Training is not implemented.
 
 ## Development
 
-Run the workspace checks with:
+From a checkout with Rust/Cargo installed and the locked dependencies available:
 
 ```sh
-cargo test
+cargo test --locked --workspace --all-targets --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo run --locked -p runtime-cli -- --model tests/fixtures/oracle_decoder --tokens 1,3 --generate 2
 ```
 
-The first GPU smoke-test target, once a backend exists, is an NVIDIA T4. This is
-a deliberately narrow validation target, not a claim of support for all NVIDIA
-GPUs. See the [support matrix](docs/support-matrix.md) for the current status
-and [benchmark methodology](docs/benchmark-methodology.md) for required
-benchmark records.
+The CLI command was checked on Linux aarch64 with rustc 1.100.1 and generated
+token IDs `[6,4]`. Inputs are integer IDs, not text: no tokenizer or chat template
+is included. Use `--offline` as well when all dependencies are cached. Initial
+Cargo dependency retrieval can access the network.
 
-The project is licensed under GPL-2.0-only; see [LICENSE](LICENSE).
+The reference uses F32 weights/output and F64 intermediate arithmetic. CPU sessions
+store per-layer keys/values and evaluate only appended tokens during decode.
+The uncached full forward remains available for differential checks. A small CPU run proves the
+measurement path only, without an external baseline or speed claim:
+
+```sh
+cargo run --release --locked -p runtime-bench -- --backend cpu --fixture tiny_decoder --warmup 2 --repetitions 5
+```
+
+Latest local checks (aarch64, no GPU, offline/locked): fmt and clippy pass;
+`--all-features` 82 pass / 12 ignored; `--no-default-features` 80 pass / 5 ignored.
+See the [release checklist](docs/release-checklist.md).
+
+### NVIDIA (experimental, opt-in)
+
+A CUDA-only decoder built on pinned ggml (`4b326040...`, MIT) is available behind
+the non-default `ggml-cuda-exec` feature, with no silent CPU fallback:
+
+```sh
+cargo run --release --locked -p runtime-cli --features ggml-cuda-exec -- \
+  --model tests/fixtures/oracle_decoder --backend nvidia --device 0 --tokens 1,3 --generate 2
+```
+
+You must first build the native library with a local CUDA Toolkit; see
+[tools/ggml-cuda-exec](tools/ggml-cuda-exec/README.md). Validated only on a Tesla
+T4 (SM 7.5, driver 580.82.07, CUDA 13.0, Ubuntu 24.04 x86_64): generated `[6, 4]`,
+matching the CPU reference. Other GPUs/OS are not validated; benchmark numbers
+are a smoke run, not a speed claim. See the [support matrix](docs/support-matrix.md).
+
+Fixture hashes and origin are in [model artifacts](docs/model-artifacts.md).
+Dependency license evidence and the separate CUDA review are in
+[dependency licenses](docs/dependency-licenses.md). Read [SECURITY](SECURITY.md)
+before loading artifacts and [CONTRIBUTING](CONTRIBUTING.md) before changes.
+
+Project code is GPL-2.0-only; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Dependencies retain their own terms. No CUDA Toolkit, ggml binaries, external model weights
+or tokenizer are bundled. Binary redistribution,
+final license review and a reproducible release artifact remain audit-pending.

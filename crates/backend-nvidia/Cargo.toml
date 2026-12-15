@@ -1,0 +1,14 @@
+[package]
+name = "backend-nvidia"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+
+[features]
+default = []
+cuda-adapter = ["dep:cudarc"]
+ggml-structural = []
+ggml-cuda-exec = []
+
+[dependencies]
+cudarc = { version = "=0.19.10", optional = true, default-features = false, features = ["std", "driver", "cublas", "cuda-12080", "dynamic-loading"] }
