@@ -54,7 +54,8 @@ Dependency license evidence and the separate CUDA review are in
 [dependency licenses](docs/dependency-licenses.md). Read [SECURITY](SECURITY.md)
 before loading artifacts and [CONTRIBUTING](CONTRIBUTING.md) before changes.
 
-Project code is GPL-2.0-only; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-Dependencies retain their own terms. No CUDA Toolkit, ggml binaries, external model weights
-or tokenizer are bundled. Binary redistribution,
-final license review and a reproducible release artifact remain audit-pending.
+Project code is GPL-2.0-only (source-only release); see [LICENSE](LICENSE) and
+[NOTICE](NOTICE). Dependencies retain their own terms (`cargo-audit` and
+`cargo-deny` checked clean on the locked graph). No CUDA Toolkit, ggml binaries,
+external model weights or tokenizer are bundled. Binary/container redistribution
+and reproducible binary release artifacts are outside the scope of this release.

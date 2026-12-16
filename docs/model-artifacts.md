@@ -49,13 +49,16 @@ The weights are reproducible on this toolchain. Oracle FP64 values may vary by a
 few ULP across runs or BLAS builds, well within atol 2e-6. Other OS, CPU or NumPy
 versions are not verified. This is a synthetic fixture, not a trained model.
 
-The intended project license is GPL-2.0-only, including project-authored generator
-and fixture materials where copyright applies. No external weights license is
-being inferred from the `.safetensors` extension. Technical provenance is now verified; the
-project owner's acceptance of authorship/rights is still a release gate. No separate model license or
-external author attribution is supplied. NumPy retains its own license and any
-bundled numerical-library terms; no Python/NumPy binary is bundled here. Audit
-those exact versions if distributing the development environment.
+The project license is GPL-2.0-only, including the project-authored generator
+(`tools/reference_oracle.py`) and synthetic fixture materials
+(`tests/fixtures/oracle_decoder/*`) where copyright applies. No external weights
+license is being inferred from the `.safetensors` extension. Technical provenance
+was verified by byte-identical regeneration (2026-12-15), and project authorship
+and rights for these synthetic artifacts were confirmed by the project owner
+(2026-12-16) for source-only publication under JoinVistrio (`GPL-2.0-only`). No
+separate model license or external author attribution is supplied. NumPy retains
+its own license and any bundled numerical-library terms; no Python/NumPy binary is
+bundled here. Audit those exact versions if distributing the development environment.
 
 The runtime uses a local restricted format reader, not the Apache-2.0 safetensors
 crate. Format support does not grant rights to arbitrary third-party weights.
