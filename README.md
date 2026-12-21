@@ -33,6 +33,34 @@ Latest local checks (aarch64, no GPU, offline/locked): fmt and clippy pass;
 `--all-features` 82 pass / 12 ignored; `--no-default-features` 80 pass / 5 ignored.
 See the [release checklist](docs/release-checklist.md).
 
+### Optimized CPU decoder (`runtime-fast`)
+
+`crates/runtime-fast` is a multithreaded F32 decoder for the same architecture:
+persistent std thread pool, panel-packed AVX-512 GEMM/GEMV (AVX2 and scalar
+fallbacks), fused QKV and gate/up, last-layer pruning for last-token prefill,
+and one pool job per decode token. It matches the FP64 oracle to ~7e-6 of the
+logit spread (tier f32 in `docs/fast-cpu-numerics.md`).
+
+Against llama.cpp (6a72ead8115d, incl. an MKL BLAS build and F16-KV/flash-attention
+variants) and candle 0.11.1 (incl. MKL), on a 4-core Sapphire Rapids VM, synthetic
+~123M-parameter model, 128-token prompt and 128 greedy tokens, 4 threads:
+
+| metric | runtime-fast | best llama.cpp config | best candle config |
+| --- | --- | --- | --- |
+| prefill tok/s | 2522 | 1742 (1.49x) | 942 (2.72x) |
+| decode tok/s | 99.4 | 77.1 (1.35x) | 62.6 (1.68x) |
+
+Ratios are Hodges-Lehmann estimates over 14 interleaved rounds; ours led in every
+round against every competitor configuration, under the decision rule pre-registered
+in `benchmarks/compare/STATS.md`. Method, raw data and the earlier failed rounds:
+`benchmarks/compare/PROTOCOL.md` and `benchmarks/compare/results/round{1,2,3}.md`.
+This is a CPU result on one machine; no GPU performance is claimed.
+
+```sh
+python3 tools/bench_model.py m /tmp/bench-m
+cargo run --release -p runtime-fast --example bench -- --model /tmp/bench-m --threads 4
+```
+
 ### NVIDIA (experimental, opt-in)
 
 A CUDA-only decoder built on pinned ggml (`4b326040...`, MIT) is available behind

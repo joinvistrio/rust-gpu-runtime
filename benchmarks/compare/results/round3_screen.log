@@ -1,0 +1,1168 @@
+round 0 runtime-fast                         prefill   2524.4  decode   98.9  load  1.4   10.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp kv=f32 fa=off              prefill   1187.2  decode   62.8  load  1.6   13.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp kv=f16 fa=off              prefill   1365.3  decode   79.1  load  2.1   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp kv=f16 fa=on               prefill   1504.7  decode   67.3  load  2.4   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp kv=f32 fa=off bind         prefill   1222.8  decode   65.4  load  2.7   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp kv=f16 fa=on bind          prefill   1698.0  decode   75.3  load  2.9   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f32 fa=off          prefill   1336.0  decode   71.5  load  3.1   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1456.2  decode   72.1  load  3.3   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f32 fa=off bind     prefill   1305.3  decode   69.0  load  3.4   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on           prefill   1176.5  decode   49.6  load  3.5   15.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on bind      prefill   1579.2  decode   62.4  load  3.6   12.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp kv=f16 fa=on active bind   prefill   1585.7  decode   64.2  load  3.7   12.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on active    prefill   1143.2  decode   58.6  load  3.7   14.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on active bind prefill   1641.5  decode   68.3  load  3.8   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1557.0  decode   66.9  load  3.8   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1646.4  decode   70.7  load  3.9   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1652.9  decode   64.1  load  3.9   12.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 llama.cpp-mkl kv=f32 fa=off active   prefill   1151.2  decode   63.4  load  3.9   13.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 candle mkl                           prefill    718.6  decode   49.8  load  3.9   18.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 candle mkl KMP_BLOCKTIME=0           prefill    963.6  decode   32.1  load  4.2   26.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 candle mkl no-pretranspose           prefill    766.1  decode   55.9  load  3.9   16.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 0 candle default                       prefill    570.3  decode   21.1  load  3.7   39.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp kv=f32 fa=off              prefill   1176.7  decode   61.5  load  2.6   13.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp kv=f16 fa=off              prefill   1110.2  decode   64.5  load  2.8   12.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp kv=f16 fa=on               prefill   1497.8  decode   62.2  load  3.1   12.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp kv=f32 fa=off bind         prefill   1376.7  decode   65.5  load  3.2   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp kv=f16 fa=on bind          prefill   1447.7  decode   61.8  load  3.4   12.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f32 fa=off          prefill   1339.8  decode   67.5  load  3.5   12.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1296.6  decode   67.2  load  3.6   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f32 fa=off bind     prefill   1239.4  decode   60.3  load  3.7   13.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on           prefill   1570.8  decode   67.5  load  3.7   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on bind      prefill   1691.8  decode   67.6  load  3.8   11.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp kv=f16 fa=on active bind   prefill   1586.2  decode   67.0  load  3.8   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on active    prefill   1536.8  decode   65.7  load  3.9   12.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on active bind prefill   1588.7  decode   66.8  load  3.9   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1347.4  decode   56.0  load  3.9   14.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1598.8  decode   67.2  load  4.0   11.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1478.5  decode   67.5  load  4.0   12.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 llama.cpp-mkl kv=f32 fa=off active   prefill   1316.6  decode   71.0  load  4.0   12.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 candle mkl                           prefill    980.8  decode   58.1  load  4.0   15.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 candle mkl KMP_BLOCKTIME=0           prefill    968.9  decode   37.8  load  4.1   22.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 candle mkl no-pretranspose           prefill    797.0  decode   54.6  load  3.6   15.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 candle default                       prefill    602.4  decode   20.7  load  3.7   38.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 1 runtime-fast                         prefill   2326.0  decode   92.1  load  2.6   10.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp kv=f16 fa=off              prefill   1280.6  decode   64.7  load  2.6   12.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp kv=f16 fa=on               prefill   1449.8  decode   58.1  load  2.9   13.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp kv=f32 fa=off bind         prefill   1378.4  decode   60.5  load  3.2   13.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp kv=f16 fa=on bind          prefill   1481.0  decode   65.4  load  3.3   12.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f32 fa=off          prefill   1037.3  decode   56.4  load  3.4   14.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1274.3  decode   61.5  load  3.5   13.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f32 fa=off bind     prefill   1251.4  decode   59.0  load  3.6   14.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on           prefill   1547.0  decode   60.9  load  3.7   13.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on bind      prefill   1585.9  decode   68.4  load  3.8   12.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp kv=f16 fa=on active bind   prefill   1728.4  decode   70.2  load  3.8   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on active    prefill   1667.9  decode   70.1  load  3.8   11.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on active bind prefill   1475.2  decode   66.1  load  3.9   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1810.2  decode   66.2  load  3.9   12.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1727.8  decode   67.8  load  3.9   11.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1385.8  decode   60.7  load  3.9   13.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp-mkl kv=f32 fa=off active   prefill   1119.9  decode   62.6  load  3.9   12.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 candle mkl                           prefill    930.1  decode   48.3  load  4.0   20.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 candle mkl KMP_BLOCKTIME=0           prefill    812.2  decode   33.6  load  3.9   26.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 candle mkl no-pretranspose           prefill    816.9  decode   54.6  load  3.0   16.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 candle default                       prefill    580.5  decode   22.9  load  3.3   37.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 runtime-fast                         prefill   2386.7  decode   94.7  load  2.6   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 2 llama.cpp kv=f32 fa=off              prefill   1126.9  decode   59.5  load  2.6   14.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp kv=f16 fa=on               prefill   1243.2  decode   61.5  load  2.9   13.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp kv=f32 fa=off bind         prefill   1372.3  decode   66.4  load  3.2   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp kv=f16 fa=on bind          prefill   1581.5  decode   67.5  load  3.3   11.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f32 fa=off          prefill   1215.4  decode   62.8  load  3.4   12.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1254.1  decode   63.6  load  3.5   13.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f32 fa=off bind     prefill   1192.5  decode   65.3  load  3.6   12.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on           prefill   1646.0  decode   70.5  load  3.7   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on bind      prefill   1536.3  decode   71.8  load  3.8   12.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp kv=f16 fa=on active bind   prefill   1642.9  decode   71.1  load  3.8   11.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on active    prefill   1700.9  decode   72.8  load  3.8   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on active bind prefill   1471.9  decode   69.7  load  3.9   11.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1604.6  decode   71.8  load  4.0   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1700.0  decode   71.9  load  4.0   11.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1742.6  decode   68.7  load  4.0   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp-mkl kv=f32 fa=off active   prefill   1433.3  decode   76.4  load  3.8   10.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 candle mkl                           prefill    974.5  decode   61.1  load  3.8   15.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 candle mkl KMP_BLOCKTIME=0           prefill    939.7  decode   38.4  load  4.0   24.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 candle mkl no-pretranspose           prefill    765.7  decode   51.3  load  3.6   16.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 candle default                       prefill    656.4  decode   24.5  load  3.7   35.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 runtime-fast                         prefill   2459.0  decode   93.7  load  2.7   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp kv=f32 fa=off              prefill   1440.0  decode   75.7  load  2.9   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 3 llama.cpp kv=f16 fa=off              prefill   1468.2  decode   77.9  load  3.1   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp kv=f32 fa=off bind         prefill   1514.4  decode   77.6  load  3.2   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp kv=f16 fa=on bind          prefill   1662.2  decode   73.1  load  3.4   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f32 fa=off          prefill   1398.9  decode   73.9  load  3.5   10.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1458.4  decode   74.7  load  3.6   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f32 fa=off bind     prefill   1547.5  decode   77.9  load  3.6   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on           prefill   1727.7  decode   75.2  load  3.7   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on bind      prefill   1775.3  decode   75.6  load  3.8   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp kv=f16 fa=on active bind   prefill   1709.8  decode   73.5  load  3.8   11.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on active    prefill   1586.8  decode   85.1  load  3.8   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on active bind prefill   1709.3  decode   83.0  load  3.9    9.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1641.3  decode   80.7  load  3.9   10.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1476.2  decode   66.9  load  3.9   11.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1559.5  decode   69.9  load  3.9   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp-mkl kv=f32 fa=off active   prefill   1288.5  decode   68.7  load  3.9   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 candle mkl                           prefill   1025.3  decode   64.9  load  3.9   15.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 candle mkl KMP_BLOCKTIME=0           prefill    935.2  decode   35.2  load  4.0   24.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 candle mkl no-pretranspose           prefill    779.3  decode   52.4  load  3.0   16.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 candle default                       prefill    559.3  decode   22.0  load  3.3   39.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 runtime-fast                         prefill   2323.4  decode   96.9  load  2.6   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp kv=f32 fa=off              prefill   1373.2  decode   66.3  load  2.7   12.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp kv=f16 fa=off              prefill   1357.9  decode   69.0  load  2.9   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 4 llama.cpp kv=f16 fa=on               prefill   1454.0  decode   60.8  load  3.1   12.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp kv=f16 fa=on bind          prefill   1424.9  decode   59.7  load  3.3   13.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f32 fa=off          prefill   1077.0  decode   63.1  load  3.5   13.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1147.0  decode   61.0  load  3.5   13.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f32 fa=off bind     prefill   1250.2  decode   58.4  load  3.6   13.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on           prefill   1141.3  decode   58.3  load  3.7   13.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on bind      prefill   1538.5  decode   68.5  load  3.8   12.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp kv=f16 fa=on active bind   prefill   1488.2  decode   65.9  load  3.8   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on active    prefill   1788.2  decode   72.0  load  3.8   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on active bind prefill   1564.4  decode   74.2  load  3.9   11.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1340.0  decode   62.0  load  3.9   12.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1646.4  decode   76.6  load  3.9   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1903.9  decode   76.9  load  3.9   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp-mkl kv=f32 fa=off active   prefill   1484.7  decode   74.6  load  3.9   10.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 candle mkl                           prefill    971.6  decode   63.7  load  4.0   15.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 candle mkl KMP_BLOCKTIME=0           prefill    902.2  decode   35.7  load  4.0   23.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 candle mkl no-pretranspose           prefill    936.7  decode   58.6  load  3.5   14.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 candle default                       prefill    653.3  decode   24.0  load  4.2   35.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 runtime-fast                         prefill   2848.8  decode  117.4  load  3.1    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp kv=f32 fa=off              prefill   1430.1  decode   75.7  load  3.1   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp kv=f16 fa=off              prefill   1519.1  decode   77.0  load  3.2   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp kv=f16 fa=on               prefill   1869.7  decode   75.6  load  3.3   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 5 llama.cpp kv=f32 fa=off bind         prefill   1383.1  decode   72.3  load  3.4   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f32 fa=off          prefill   1516.4  decode   79.7  load  3.5   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1752.9  decode   81.9  load  3.6   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f32 fa=off bind     prefill   1703.2  decode   87.7  load  3.7    9.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on           prefill   1760.4  decode   84.3  load  3.7    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on bind      prefill   1553.0  decode   68.4  load  3.8   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp kv=f16 fa=on active bind   prefill   1815.0  decode   75.5  load  3.8   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on active    prefill   1634.0  decode   71.3  load  3.8   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on active bind prefill   1486.2  decode   70.7  load  3.9   11.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on nommap    prefill   2153.9  decode   79.8  load  3.9   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   2026.5  decode   77.6  load  3.9   10.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1649.8  decode   81.9  load  3.9    9.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp-mkl kv=f32 fa=off active   prefill   1475.3  decode   76.0  load  3.9   10.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 candle mkl                           prefill   1098.5  decode   65.1  load  3.9   14.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 candle mkl KMP_BLOCKTIME=0           prefill    878.8  decode   37.9  load  4.1   23.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 candle mkl no-pretranspose           prefill    828.9  decode   58.5  load  3.6   14.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 candle default                       prefill    612.5  decode   22.1  load  3.7   37.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 runtime-fast                         prefill   2689.5  decode  103.2  load  2.8    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp kv=f32 fa=off              prefill   1397.0  decode   74.3  load  2.7   11.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp kv=f16 fa=off              prefill   1560.3  decode   86.1  load  2.9    9.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp kv=f16 fa=on               prefill   1831.1  decode   84.3  load  3.1    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp kv=f32 fa=off bind         prefill   1705.3  decode   84.9  load  3.2    9.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 6 llama.cpp kv=f16 fa=on bind          prefill   1853.0  decode   85.1  load  3.4    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1518.1  decode   78.5  load  3.5   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f32 fa=off bind     prefill   1021.1  decode   58.7  load  3.5   13.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on           prefill   1259.8  decode   61.2  load  3.6   13.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on bind      prefill   1808.4  decode   68.5  load  3.7   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp kv=f16 fa=on active bind   prefill   1452.0  decode   60.1  load  3.8   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on active    prefill   1519.8  decode   80.6  load  3.8   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on active bind prefill   1776.2  decode   70.2  load  3.8   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1989.6  decode   77.5  load  3.9   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   2059.4  decode   80.9  load  3.9   10.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f16 fa=on iomp      prefill   2091.5  decode   84.4  load  3.9    9.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f32 fa=off active   prefill   1525.2  decode   71.1  load  3.9   11.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 candle mkl                           prefill    907.7  decode   62.2  load  3.9   15.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 candle mkl KMP_BLOCKTIME=0           prefill    909.4  decode   37.8  load  3.7   23.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 candle mkl no-pretranspose           prefill    858.8  decode   49.6  load  3.1   16.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 candle default                       prefill    520.1  decode   21.3  load  3.3   38.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 runtime-fast                         prefill   2699.2  decode   88.8  load  2.5   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp kv=f32 fa=off              prefill   1477.8  decode   77.7  load  2.7   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp kv=f16 fa=off              prefill   1359.3  decode   68.3  load  2.9   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp kv=f16 fa=on               prefill   1861.8  decode   73.2  load  3.1   11.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp kv=f32 fa=off bind         prefill   1526.8  decode   70.5  load  3.3   11.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp kv=f16 fa=on bind          prefill   1686.3  decode   65.8  load  3.4   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 7 llama.cpp-mkl kv=f32 fa=off          prefill   1314.0  decode   62.9  load  3.5   13.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f32 fa=off bind     prefill   1590.0  decode   67.9  load  3.6   12.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on           prefill   1816.5  decode   69.2  load  3.7   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on bind      prefill   1946.5  decode   71.6  load  3.7   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp kv=f16 fa=on active bind   prefill   1914.7  decode   86.0  load  3.8    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on active    prefill   1776.0  decode   71.6  load  3.8   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on active bind prefill   1947.8  decode   80.7  load  3.8   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1976.5  decode   90.0  load  3.9    9.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   2148.2  decode   85.2  load  3.9    9.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1740.9  decode   80.7  load  3.9   10.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f32 fa=off active   prefill   1693.0  decode   82.2  load  3.9    9.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 candle mkl                           prefill    948.3  decode   64.1  load  3.9   13.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 candle mkl KMP_BLOCKTIME=0           prefill    941.2  decode   39.3  load  3.8   22.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 candle mkl no-pretranspose           prefill   1130.7  decode   67.3  load  3.3   12.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 candle default                       prefill    598.6  decode   26.3  load  3.2   32.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 runtime-fast                         prefill   2776.3  decode   99.9  load  2.6    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp kv=f32 fa=off              prefill   1601.8  decode   76.6  load  2.6   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp kv=f16 fa=off              prefill   1561.6  decode   81.2  load  2.9   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp kv=f16 fa=on               prefill   2105.2  decode   97.8  load  3.1    8.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp kv=f32 fa=off bind         prefill   1619.5  decode   85.3  load  3.1    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp kv=f16 fa=on bind          prefill   1879.6  decode   87.9  load  3.3    9.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f32 fa=off          prefill   1765.8  decode   87.8  load  3.4    9.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 8 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1674.0  decode   82.0  load  3.5   10.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on           prefill   2088.9  decode   83.5  load  3.6   10.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on bind      prefill   2189.2  decode   86.5  load  3.6    9.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp kv=f16 fa=on active bind   prefill   1959.3  decode   88.9  load  3.7    9.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on active    prefill   1996.2  decode   88.5  load  3.7    9.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on active bind prefill   2139.3  decode   83.0  load  3.8    9.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1804.1  decode   83.4  load  3.8   10.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1752.2  decode   82.2  load  3.8    9.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f16 fa=on iomp      prefill   2171.9  decode   91.9  load  3.9    8.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f32 fa=off active   prefill   1872.9  decode   86.4  load  3.9    9.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 candle mkl                           prefill   1069.6  decode   67.0  load  3.9   13.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 candle mkl KMP_BLOCKTIME=0           prefill    964.4  decode   36.1  load  4.1   23.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 candle mkl no-pretranspose           prefill    821.3  decode   63.3  load  3.8   13.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 candle default                       prefill    574.7  decode   22.7  load  3.9   36.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 runtime-fast                         prefill   2981.2  decode  115.6  load  2.8    8.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp kv=f32 fa=off              prefill   1490.2  decode   88.9  load  2.9    9.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp kv=f16 fa=off              prefill   1451.7  decode   83.3  load  3.0    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp kv=f16 fa=on               prefill   1640.4  decode   79.9  load  3.2   10.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp kv=f32 fa=off bind         prefill   1557.5  decode   81.8  load  3.3   10.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp kv=f16 fa=on bind          prefill   1794.5  decode   84.0  load  3.4   10.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f32 fa=off          prefill   1714.6  decode   88.0  load  3.5    9.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1593.9  decode   80.4  load  3.6   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 9 llama.cpp-mkl kv=f32 fa=off bind     prefill   1523.4  decode   79.3  load  3.6   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on bind      prefill   2070.9  decode   82.9  load  3.7    9.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp kv=f16 fa=on active bind   prefill   1916.1  decode   87.9  load  3.7    9.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on active    prefill   1943.9  decode   79.9  load  3.8    9.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on active bind prefill   2070.2  decode   94.0  load  3.8    8.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1848.4  decode   76.3  load  3.8   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1902.4  decode   68.7  load  3.9   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1785.8  decode   73.3  load  3.9   11.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f32 fa=off active   prefill   1267.5  decode   69.5  load  3.9   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 candle mkl                           prefill    922.3  decode   64.4  load  3.9   14.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 candle mkl KMP_BLOCKTIME=0           prefill    934.5  decode   38.3  load  3.9   23.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 candle mkl no-pretranspose           prefill    999.9  decode   58.3  load  3.6   15.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 candle default                       prefill    548.7  decode   20.0  load  3.9   40.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 runtime-fast                         prefill   2518.8  decode   94.2  load  2.7   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp kv=f32 fa=off              prefill   1298.6  decode   65.9  load  2.7   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp kv=f16 fa=off              prefill   1561.2  decode   77.2  load  2.7   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp kv=f16 fa=on               prefill   1771.7  decode   75.4  load  2.9   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp kv=f32 fa=off bind         prefill   1408.2  decode   69.5  load  3.1   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp kv=f16 fa=on bind          prefill   1526.1  decode   72.3  load  3.3   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f32 fa=off          prefill   1442.8  decode   72.6  load  3.4   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1323.3  decode   68.0  load  3.5   12.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f32 fa=off bind     prefill   1177.3  decode   67.0  load  3.6   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 10 llama.cpp-mkl kv=f16 fa=on           prefill   1352.6  decode   77.0  load  3.7   10.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp kv=f16 fa=on active bind   prefill   1720.1  decode   75.3  load  3.7   10.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on active    prefill   1682.3  decode   75.3  load  3.8   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on active bind prefill   1952.9  decode   79.0  load  3.8   10.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1821.3  decode   72.1  load  3.8   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1957.2  decode   73.5  load  3.9   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1875.3  decode   75.8  load  3.9   10.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f32 fa=off active   prefill   1309.1  decode   75.1  load  3.9   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 candle mkl                           prefill    886.8  decode   58.0  load  3.9   15.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 candle mkl KMP_BLOCKTIME=0           prefill    980.8  decode   37.6  load  3.8   23.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 candle mkl no-pretranspose           prefill    879.5  decode   59.1  load  3.4   14.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 candle default                       prefill    604.5  decode   25.3  load  3.7   34.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 runtime-fast                         prefill   2705.2  decode  105.5  load  2.9    9.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp kv=f32 fa=off              prefill   1456.5  decode   79.7  load  3.0   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp kv=f16 fa=off              prefill   1611.3  decode   81.0  load  3.2   10.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp kv=f16 fa=on               prefill   1698.6  decode   73.3  load  3.3   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp kv=f32 fa=off bind         prefill   1551.1  decode   78.5  load  3.4   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp kv=f16 fa=on bind          prefill   1651.6  decode   70.7  load  3.5   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f32 fa=off          prefill   1277.6  decode   70.1  load  3.6   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1471.1  decode   77.2  load  3.7   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f32 fa=off bind     prefill   1397.3  decode   79.2  load  3.7   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on           prefill   1697.7  decode   77.1  load  3.8   10.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 11 llama.cpp-mkl kv=f16 fa=on bind      prefill   1609.8  decode   73.9  load  3.8   11.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on active    prefill   1865.8  decode   76.8  load  3.8   10.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on active bind prefill   1459.7  decode   68.7  load  3.9   11.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1487.1  decode   81.7  load  3.9   10.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1549.1  decode   78.1  load  3.9   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1896.0  decode   77.3  load  3.9   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f32 fa=off active   prefill   1360.7  decode   77.9  load  3.9   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 candle mkl                           prefill    935.3  decode   63.0  load  3.9   15.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 candle mkl KMP_BLOCKTIME=0           prefill    991.6  decode   36.3  load  3.8   24.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 candle mkl no-pretranspose           prefill    833.6  decode   60.6  load  2.9   13.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 candle default                       prefill    621.5  decode   24.4  load  3.2   34.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 runtime-fast                         prefill   2207.8  decode  103.5  load  2.5    9.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp kv=f32 fa=off              prefill   1325.6  decode   70.6  load  2.7   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp kv=f16 fa=off              prefill   1239.9  decode   61.4  load  2.9   12.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp kv=f16 fa=on               prefill   1642.6  decode   63.8  load  3.2   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp kv=f32 fa=off bind         prefill   1219.1  decode   64.7  load  3.3   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp kv=f16 fa=on bind          prefill   1552.5  decode   68.7  load  3.5   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f32 fa=off          prefill   1344.5  decode   69.2  load  3.5   12.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1442.4  decode   76.0  load  3.6   11.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f32 fa=off bind     prefill   1459.6  decode   69.1  load  4.0   11.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on           prefill   1565.0  decode   73.7  load  4.0   10.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp-mkl kv=f16 fa=on bind      prefill   1553.2  decode   76.3  load  4.0   11.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 12 llama.cpp kv=f16 fa=on active bind   prefill   1810.4  decode   78.0  load  4.0   10.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on active bind prefill   1443.5  decode   70.4  load  4.0   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on nommap    prefill   1672.3  decode   68.4  load  4.0   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on mkl-nodynamic prefill   1624.2  decode   65.9  load  4.0   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on iomp      prefill   1384.7  decode   72.6  load  4.0   13.0s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f32 fa=off active   prefill   1413.1  decode   74.4  load  4.0   10.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 candle mkl                           prefill    748.4  decode   52.7  load  4.0   17.2s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 candle mkl KMP_BLOCKTIME=0           prefill    954.0  decode   36.9  load  4.0   23.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 candle mkl no-pretranspose           prefill    762.2  decode   56.1  load  3.4   15.8s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 candle default                       prefill    580.1  decode   23.0  load  3.7   35.9s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 runtime-fast                         prefill   2296.1  decode  110.1  load  2.8    9.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp kv=f32 fa=off              prefill   1382.3  decode   73.4  load  3.0   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp kv=f16 fa=off              prefill   1412.4  decode   70.3  load  3.1   11.6s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp kv=f16 fa=on               prefill   1576.9  decode   69.4  load  3.3   12.1s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp kv=f32 fa=off bind         prefill   1444.1  decode   70.7  load  3.4   11.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp kv=f16 fa=on bind          prefill   1444.6  decode   61.0  load  3.5   12.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f32 fa=off          prefill   1152.7  decode   65.8  load  3.6   12.5s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f32 fa=off nommap   prefill   1486.4  decode   68.2  load  3.7   12.3s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f32 fa=off bind     prefill   1385.0  decode   67.1  load  3.7   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on           prefill   1324.6  decode   69.9  load  3.6   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on bind      prefill   1400.9  decode   58.0  load  3.7   13.7s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp kv=f16 fa=on active bind   prefill   1570.2  decode   66.8  load  3.7   12.4s  gen[:4]=[13296, 8348, 2905, 12981]
+round 13 llama.cpp-mkl kv=f16 fa=on active    prefill   1389.0  decode   58.1  load  3.8   13.9s  gen[:4]=[13296, 8348, 2905, 12981]
+{
+  "runtime-fast": {
+    "prefill_tok_s": 2521.5665,
+    "decode_tok_s": 99.4175,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      2524.378,
+      2326.017,
+      2386.737,
+      2459.019,
+      2323.392,
+      2848.776,
+      2689.468,
+      2699.162,
+      2776.333,
+      2981.163,
+      2518.755,
+      2705.242,
+      2207.819,
+      2296.146
+    ],
+    "decode_run_medians": [
+      98.899,
+      92.079,
+      94.729,
+      93.722,
+      96.939,
+      117.448,
+      103.224,
+      88.794,
+      99.936,
+      115.639,
+      94.241,
+      105.476,
+      103.503,
+      110.094
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp kv=f32 fa=off": {
+    "prefill_tok_s": 1389.627,
+    "decode_tok_s": 73.842,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      1187.171,
+      1176.736,
+      1126.92,
+      1439.991,
+      1373.233,
+      1430.079,
+      1396.955,
+      1477.799,
+      1601.771,
+      1490.24,
+      1298.573,
+      1456.456,
+      1325.566,
+      1382.299
+    ],
+    "decode_run_medians": [
+      62.776,
+      61.48,
+      59.489,
+      75.678,
+      66.35,
+      75.711,
+      74.306,
+      77.699,
+      76.593,
+      88.878,
+      65.862,
+      79.686,
+      70.608,
+      73.378
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp kv=f16 fa=off": {
+    "prefill_tok_s": 1432.074,
+    "decode_tok_s": 77.09549999999999,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1365.26,
+      1110.164,
+      1280.618,
+      1468.154,
+      1357.903,
+      1519.121,
+      1560.32,
+      1359.251,
+      1561.614,
+      1451.712,
+      1561.174,
+      1611.333,
+      1239.93,
+      1412.436
+    ],
+    "decode_run_medians": [
+      79.084,
+      64.51,
+      64.694,
+      77.875,
+      68.986,
+      76.984,
+      86.111,
+      68.318,
+      81.208,
+      83.315,
+      77.207,
+      80.98,
+      61.402,
+      70.33
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp kv=f16 fa=on": {
+    "prefill_tok_s": 1641.4885,
+    "decode_tok_s": 71.287,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1504.681,
+      1497.813,
+      1449.826,
+      1243.223,
+      1453.954,
+      1869.709,
+      1831.147,
+      1861.845,
+      2105.177,
+      1640.361,
+      1771.662,
+      1698.605,
+      1642.616,
+      1576.861
+    ],
+    "decode_run_medians": [
+      67.263,
+      62.239,
+      58.059,
+      61.55,
+      60.811,
+      75.562,
+      84.278,
+      73.205,
+      97.839,
+      79.896,
+      75.391,
+      73.255,
+      63.754,
+      69.369
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp kv=f32 fa=off bind": {
+    "prefill_tok_s": 1426.158,
+    "decode_tok_s": 70.62049999999999,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      1222.817,
+      1376.741,
+      1378.417,
+      1372.35,
+      1514.372,
+      1383.093,
+      1705.265,
+      1526.787,
+      1619.482,
+      1557.472,
+      1408.243,
+      1551.059,
+      1219.14,
+      1444.073
+    ],
+    "decode_run_medians": [
+      65.361,
+      65.522,
+      60.533,
+      66.438,
+      77.553,
+      72.254,
+      84.899,
+      70.525,
+      85.296,
+      81.763,
+      69.533,
+      78.493,
+      64.743,
+      70.716
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp kv=f16 fa=on bind": {
+    "prefill_tok_s": 1616.5435,
+    "decode_tok_s": 69.691,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1697.983,
+      1447.741,
+      1481.03,
+      1581.488,
+      1662.217,
+      1424.9,
+      1852.989,
+      1686.322,
+      1879.578,
+      1794.462,
+      1526.142,
+      1651.599,
+      1552.515,
+      1444.641
+    ],
+    "decode_run_medians": [
+      75.331,
+      61.794,
+      65.443,
+      67.472,
+      73.133,
+      59.685,
+      85.058,
+      65.786,
+      87.871,
+      84.032,
+      72.319,
+      70.712,
+      68.67,
+      61.004
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f32 fa=off": {
+    "prefill_tok_s": 1337.891,
+    "decode_tok_s": 69.673,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      1336.015,
+      1339.767,
+      1037.268,
+      1215.433,
+      1398.901,
+      1076.998,
+      1516.4,
+      1313.978,
+      1765.841,
+      1714.615,
+      1442.789,
+      1277.609,
+      1344.47,
+      1152.722
+    ],
+    "decode_run_medians": [
+      71.476,
+      67.482,
+      56.386,
+      62.802,
+      73.941,
+      63.119,
+      79.731,
+      62.89,
+      87.754,
+      88.017,
+      72.556,
+      70.107,
+      69.239,
+      65.83
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f32 fa=off nommap": {
+    "prefill_tok_s": 1457.3015,
+    "decode_tok_s": 73.42349999999999,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      1456.241,
+      1296.633,
+      1274.263,
+      1254.064,
+      1458.362,
+      1146.951,
+      1752.892,
+      1518.127,
+      1673.994,
+      1593.915,
+      1323.287,
+      1471.063,
+      1442.38,
+      1486.359
+    ],
+    "decode_run_medians": [
+      72.122,
+      67.155,
+      61.452,
+      63.585,
+      74.725,
+      60.953,
+      81.929,
+      78.523,
+      81.954,
+      80.373,
+      68.044,
+      77.207,
+      75.987,
+      68.216
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f32 fa=off bind": {
+    "prefill_tok_s": 1345.141,
+    "decode_tok_s": 67.514,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      1305.331,
+      1239.351,
+      1251.406,
+      1192.503,
+      1547.474,
+      1250.161,
+      1703.223,
+      1021.058,
+      1589.955,
+      1523.405,
+      1177.288,
+      1397.339,
+      1459.607,
+      1384.951
+    ],
+    "decode_run_medians": [
+      68.983,
+      60.342,
+      59.028,
+      65.337,
+      77.914,
+      58.396,
+      87.737,
+      58.721,
+      67.939,
+      79.262,
+      67.026,
+      79.199,
+      69.061,
+      67.089
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on": {
+    "prefill_tok_s": 1567.904,
+    "decode_tok_s": 70.213,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1176.469,
+      1570.772,
+      1546.954,
+      1646.043,
+      1727.733,
+      1141.341,
+      1760.363,
+      1259.809,
+      1816.534,
+      2088.856,
+      1352.597,
+      1697.669,
+      1565.036,
+      1324.581
+    ],
+    "decode_run_medians": [
+      49.551,
+      67.506,
+      60.934,
+      70.517,
+      75.245,
+      58.322,
+      84.319,
+      61.162,
+      69.235,
+      83.501,
+      76.959,
+      77.147,
+      73.708,
+      69.909
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on bind": {
+    "prefill_tok_s": 1597.8615,
+    "decode_tok_s": 70.0815,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1579.178,
+      1691.842,
+      1585.905,
+      1536.323,
+      1775.339,
+      1538.489,
+      1552.975,
+      1808.378,
+      1946.522,
+      2189.203,
+      2070.862,
+      1609.818,
+      1553.234,
+      1400.863
+    ],
+    "decode_run_medians": [
+      62.425,
+      67.618,
+      68.427,
+      71.815,
+      75.562,
+      68.483,
+      68.371,
+      68.537,
+      71.626,
+      86.505,
+      82.917,
+      73.924,
+      76.307,
+      58.006
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp kv=f16 fa=on active bind": {
+    "prefill_tok_s": 1714.9375,
+    "decode_tok_s": 72.298,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1585.724,
+      1586.192,
+      1728.435,
+      1642.946,
+      1709.816,
+      1488.16,
+      1815.024,
+      1452.028,
+      1914.692,
+      1959.298,
+      1916.148,
+      1720.059,
+      1810.428,
+      1570.156
+    ],
+    "decode_run_medians": [
+      64.203,
+      67.023,
+      70.243,
+      71.074,
+      73.522,
+      65.945,
+      75.501,
+      60.123,
+      85.992,
+      88.919,
+      87.893,
+      75.305,
+      78.006,
+      66.767
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on active": {
+    "prefill_tok_s": 1675.109,
+    "decode_tok_s": 72.4145,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1143.25,
+      1536.769,
+      1667.934,
+      1700.911,
+      1586.787,
+      1788.159,
+      1634.047,
+      1519.799,
+      1775.998,
+      1996.222,
+      1943.864,
+      1682.284,
+      1865.839,
+      1388.977
+    ],
+    "decode_run_medians": [
+      58.627,
+      65.723,
+      70.065,
+      72.816,
+      85.107,
+      72.013,
+      71.312,
+      80.605,
+      71.556,
+      88.469,
+      79.917,
+      75.301,
+      76.847,
+      58.104
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on active bind": {
+    "prefill_tok_s": 1615.0605,
+    "decode_tok_s": 70.571,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1641.452,
+      1588.669,
+      1475.152,
+      1471.886,
+      1709.318,
+      1564.439,
+      1486.224,
+      1776.245,
+      1947.846,
+      2139.264,
+      2070.212,
+      1952.865,
+      1459.652,
+      1443.488
+    ],
+    "decode_run_medians": [
+      68.314,
+      66.757,
+      66.121,
+      69.687,
+      82.981,
+      74.231,
+      70.693,
+      70.232,
+      80.708,
+      83.048,
+      94.049,
+      79.028,
+      68.731,
+      70.449
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on nommap": {
+    "prefill_tok_s": 1738.2255,
+    "decode_tok_s": 74.166,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1556.987,
+      1347.406,
+      1810.218,
+      1604.601,
+      1641.344,
+      1339.952,
+      2153.901,
+      1989.631,
+      1976.47,
+      1804.106,
+      1848.446,
+      1821.285,
+      1487.093,
+      1672.345
+    ],
+    "decode_run_medians": [
+      66.93,
+      56.002,
+      66.215,
+      71.837,
+      80.715,
+      62.015,
+      79.823,
+      77.474,
+      90.011,
+      83.374,
+      76.279,
+      72.053,
+      81.657,
+      68.369
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on mkl-nodynamic": {
+    "prefill_tok_s": 1713.9105,
+    "decode_tok_s": 72.68549999999999,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1646.416,
+      1598.761,
+      1727.799,
+      1700.022,
+      1476.154,
+      1646.352,
+      2026.494,
+      2059.354,
+      2148.192,
+      1752.201,
+      1902.398,
+      1957.179,
+      1549.068,
+      1624.235
+    ],
+    "decode_run_medians": [
+      70.743,
+      67.203,
+      67.845,
+      71.869,
+      66.895,
+      76.58,
+      77.558,
+      80.859,
+      85.191,
+      82.238,
+      68.671,
+      73.502,
+      78.083,
+      65.885
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f16 fa=on iomp": {
+    "prefill_tok_s": 1741.7424999999998,
+    "decode_tok_s": 74.51150000000001,
+    "runs": 14,
+    "tier": "f16kv",
+    "prefill_run_medians": [
+      1652.854,
+      1478.491,
+      1385.809,
+      1742.581,
+      1559.543,
+      1903.946,
+      1649.751,
+      2091.505,
+      1740.904,
+      2171.948,
+      1785.753,
+      1875.297,
+      1896.046,
+      1384.663
+    ],
+    "decode_run_medians": [
+      64.135,
+      67.511,
+      60.701,
+      68.668,
+      69.917,
+      76.872,
+      81.947,
+      84.374,
+      80.683,
+      91.906,
+      73.272,
+      75.751,
+      77.287,
+      72.552
+    ],
+    "generated_consistent": true
+  },
+  "llama.cpp-mkl kv=f32 fa=off active": {
+    "prefill_tok_s": 1386.8755,
+    "decode_tok_s": 74.482,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      1151.207,
+      1316.593,
+      1119.912,
+      1433.279,
+      1288.509,
+      1484.689,
+      1475.257,
+      1525.214,
+      1693.036,
+      1872.871,
+      1267.456,
+      1309.066,
+      1360.669,
+      1413.082
+    ],
+    "decode_run_medians": [
+      63.43,
+      71.024,
+      62.578,
+      76.428,
+      68.651,
+      74.573,
+      76.044,
+      71.134,
+      82.157,
+      86.429,
+      69.488,
+      75.146,
+      77.911,
+      74.391
+    ],
+    "generated_consistent": true
+  },
+  "candle mkl": {
+    "prefill_tok_s": 941.7809418230362,
+    "decode_tok_s": 62.56639566963572,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      718.6067665484037,
+      980.8069414404464,
+      930.1364755823842,
+      974.5038056924072,
+      1025.2696775643808,
+      971.5584019922776,
+      1098.455190974845,
+      907.7180821945105,
+      948.2625999318761,
+      1069.6011977728463,
+      922.3369981745437,
+      886.8104208067174,
+      935.2992837141962,
+      748.4351521958378
+    ],
+    "decode_run_medians": [
+      49.825637012808784,
+      58.072019724756736,
+      48.294003789550494,
+      61.13040742832947,
+      64.91302430909641,
+      63.699129202348125,
+      65.05168661685599,
+      62.16527493210363,
+      64.05309175021209,
+      67.02225933747388,
+      64.40531345768186,
+      57.983118941521134,
+      62.96751640716781,
+      52.71214043747676
+    ],
+    "generated_consistent": true
+  },
+  "candle mkl KMP_BLOCKTIME=0": {
+    "prefill_tok_s": 940.450832104108,
+    "decode_tok_s": 37.2479131930004,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      963.5810187728317,
+      968.9276191462853,
+      812.1611178423194,
+      939.6596250385169,
+      935.188021597466,
+      902.2035461702454,
+      878.76724772954,
+      909.3751727946037,
+      941.2420391696992,
+      964.4360150727485,
+      934.4536809999402,
+      980.7719580991845,
+      991.5688527245479,
+      954.0421001039557
+    ],
+    "decode_run_medians": [
+      32.077984057267486,
+      37.761912335177094,
+      33.57903005565038,
+      38.419146869545166,
+      35.17935655568924,
+      35.71930230292728,
+      37.87388657734269,
+      37.82840967702745,
+      39.32334812000693,
+      36.11140908666015,
+      38.28860563865855,
+      37.57690437875482,
+      36.29588344637551,
+      36.91892200724599
+    ],
+    "generated_consistent": true
+  },
+  "candle mkl no-pretranspose": {
+    "prefill_tok_s": 825.1250381810848,
+    "decode_tok_s": 57.20507299787019,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      766.0859128962232,
+      796.9813782374559,
+      816.9305955614872,
+      765.6771758710405,
+      779.265968107895,
+      936.701023299033,
+      828.9007273325424,
+      858.7559708111797,
+      1130.6691552694774,
+      821.3493490296274,
+      999.8561535072904,
+      879.4714656822779,
+      833.57910892373,
+      762.1850917667873
+    ],
+    "decode_run_medians": [
+      55.90003200578169,
+      54.56266756349732,
+      54.59437287942261,
+      51.30319302780725,
+      52.372713802361126,
+      58.56160121252893,
+      58.52994102196656,
+      49.6032026295377,
+      67.3229959595357,
+      63.296470490893704,
+      58.31711468311639,
+      59.14880601118077,
+      60.56875168893953,
+      56.09303131262399
+    ],
+    "generated_consistent": true
+  },
+  "candle default": {
+    "prefill_tok_s": 589.5623499888404,
+    "decode_tok_s": 22.79175636958747,
+    "runs": 14,
+    "tier": "f32",
+    "prefill_run_medians": [
+      570.3140657181809,
+      602.4175316754903,
+      580.5074487722585,
+      656.401649133247,
+      559.3009664261898,
+      653.2626060199915,
+      612.4803396203483,
+      520.1125786927284,
+      598.6172512054222,
+      574.7111857407509,
+      548.6977529035178,
+      604.5433082664331,
+      621.5439244314465,
+      580.0842546094752
+    ],
+    "decode_run_medians": [
+      21.073226224579205,
+      20.66531268334441,
+      22.864270985519152,
+      24.472859734875502,
+      22.02434657199433,
+      23.956330515672274,
+      22.083085880207474,
+      21.267552191823377,
+      26.303345157758294,
+      22.71924175365579,
+      20.00612817089875,
+      25.25016529261231,
+      24.44330788791666,
+      22.9817730534506
+    ],
+    "generated_consistent": true
+  }
+}
