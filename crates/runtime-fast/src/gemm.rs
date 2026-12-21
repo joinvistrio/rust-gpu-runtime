@@ -36,7 +36,10 @@
 //!   scalar): panels are split dynamically across threads in chunks; each
 //!   panel is streamed once from memory against all `m` rows (the rows stay
 //!   in L1). `m == 1` on AVX-512 uses a dedicated GEMV kernel with 8
-//!   accumulators and software prefetch.
+//!   accumulators and software prefetch of every line. The crate-internal
+//!   `gemv` module exposes the same `m = 1` kernels over a range of panels
+//!   for callers that partition the work themselves (the decoder's gang
+//!   decode step).
 //! - Larger `m` on AVX-512 (prefill, see `prefill_avx512`): one dispatch;
 //!   threads own contiguous panel ranges (work stealing at the end); `k` in
 //!   slices of at most 1024; activations broadcast either straight from `a`
@@ -170,14 +173,25 @@ const HUGE_MIN: usize = 4 << 20;
 unsafe impl Send for AlignedVec {}
 unsafe impl Sync for AlignedVec {}
 
+/// `RGR_NO_THP` set to anything but `0` (or empty): no transparent huge
+/// page advice for the weight, scratch and KV buffers (read once; the one
+/// parse used by every allocation site).
+pub(crate) fn thp_disabled() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var_os("RGR_NO_THP").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// Advises transparent huge pages for `ptr..ptr + bytes` (call before the
+/// first touch, so the first faults already map huge pages) unless
+/// [`thp_disabled`].
 #[cfg(target_os = "linux")]
-fn advise_huge(ptr: *mut u8, bytes: usize) {
+pub(crate) fn advise_huge(ptr: *mut u8, bytes: usize) {
     extern "C" {
         // libc, which std already links on Linux.
         fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
     }
     const MADV_HUGEPAGE: i32 = 14;
-    if std::env::var_os("RGR_NO_THP").is_some_and(|v| v == "1") {
+    if thp_disabled() {
         return;
     }
     // SAFETY: `ptr..ptr+bytes` is a live allocation we own; MADV_HUGEPAGE
@@ -188,7 +202,7 @@ fn advise_huge(ptr: *mut u8, bytes: usize) {
     }
 }
 #[cfg(not(target_os = "linux"))]
-fn advise_huge(_ptr: *mut u8, _bytes: usize) {}
+pub(crate) fn advise_huge(_ptr: *mut u8, _bytes: usize) {}
 
 impl AlignedVec {
     fn zeroed(len: usize) -> Self {
@@ -447,7 +461,10 @@ fn matmul_impl(
     );
     let n = w.n;
     let n_out = if epi == Epi::SwiGlu {
-        assert!(n.is_multiple_of(2), "swiglu weight must hold [gate; up] (even n)");
+        assert!(
+            n.is_multiple_of(2),
+            "swiglu weight must hold [gate; up] (even n)"
+        );
         n / 2
     } else {
         n
@@ -465,7 +482,9 @@ fn matmul_impl(
         return;
     }
     let small = m <= isa.small_m();
-    if epi == Epi::SwiGlu && (!n_out.is_multiple_of(NR) || !(small || (isa == Isa::Avx512 && !round1))) {
+    if epi == Epi::SwiGlu
+        && (!n_out.is_multiple_of(NR) || !(small || (isa == Isa::Avx512 && !round1)))
+    {
         // Unfused fallback: full product (into a reused per-thread buffer,
         // so repeated calls do not page-fault a fresh allocation), then the
         // activation per row.
@@ -508,13 +527,19 @@ fn streaming(
 ) {
     let n = w.n;
     let panels = n.div_ceil(NR);
-    let items = if epi == Epi::SwiGlu { panels / 2 } else { panels };
+    let items = if epi == Epi::SwiGlu {
+        panels / 2
+    } else {
+        panels
+    };
     let threads = pool.threads();
     let wp = w.data.as_slice().as_ptr() as usize;
     let ap = a.as_ptr() as usize;
     let outp = SyncPtr(out.as_mut_ptr());
     let outp = &outp;
-    let chunk = items.div_ceil(threads * 4).clamp(1, 16);
+    // Small chunks (a panel takes ~10 to 30 us to stream on one core): the
+    // tail where some threads idle is at most one chunk; claims are cheap.
+    let chunk = items.div_ceil(threads * 8).clamp(1, 4);
     pool.parallel_for_chunks(items, chunk, |range| {
         for jp in range {
             // SAFETY: panel `jp` (and `jp + items` for SwiGlu) lies within
@@ -547,6 +572,96 @@ fn streaming(
             }
         }
     });
+}
+
+/// Single-thread `m = 1` products over a range of work items, for callers
+/// that partition a GEMV across a [`Pool::gang`] themselves (the decoder's
+/// decode step). Same kernels, same per-column summation order as
+/// [`matmul_t`] / [`matmul_t_acc`] / [`matmul_t_swiglu`] with `m = 1`, so
+/// results are bit-identical whatever the partition.
+pub(crate) mod gemv {
+    use super::*;
+
+    /// Work items of `w` for [`range`] (32-column panels).
+    pub(crate) fn items(w: &PackedWeight) -> usize {
+        w.n.div_ceil(NR)
+    }
+
+    /// Work items of `w` for [`swiglu_range`] ((gate, up) panel pairs), or
+    /// `None` when the fused epilogue does not apply (`n / 2` not a multiple
+    /// of [`NR`]).
+    pub(crate) fn swiglu_items(w: &PackedWeight) -> Option<usize> {
+        (w.n.is_multiple_of(2) && (w.n / 2).is_multiple_of(NR)).then_some(w.n / 2 / NR)
+    }
+
+    /// `out[j] (+)= a . w[j]` for the columns `j` of panels `items`.
+    ///
+    /// # Safety
+    /// `a` readable for `w.k()` floats; `out` writable for `w.n()` floats;
+    /// `items.end <= items(w)`; no other thread accesses the written columns
+    /// concurrently.
+    pub(crate) unsafe fn range(
+        a: *const f32,
+        w: &PackedWeight,
+        items: std::ops::Range<usize>,
+        out: *mut f32,
+        acc: bool,
+    ) {
+        let (n, k) = (w.n, w.k);
+        let isa = Isa::active();
+        let wp = w.data.as_slice().as_ptr();
+        for jp in items {
+            let ncols = NR.min(n - jp * NR);
+            // SAFETY: panel `jp` lies within `w.data`; caller contract.
+            unsafe {
+                let b = wp.add(jp * NR * k);
+                tile(isa, 1, k, a, k, b, out.add(jp * NR), n, ncols, acc, b, 0);
+            }
+        }
+    }
+
+    /// `out[j] = silu(a . gate[j]) * (a . up[j])` for the columns of gate
+    /// panels `items` (see [`swiglu_items`]).
+    ///
+    /// # Safety
+    /// As in [`range`], with `out` writable for `w.n() / 2` floats and
+    /// `items.end <= swiglu_items(w)`.
+    pub(crate) unsafe fn swiglu_range(
+        a: *const f32,
+        w: &PackedWeight,
+        items: std::ops::Range<usize>,
+        out: *mut f32,
+    ) {
+        let k = w.k;
+        let half_items = w.n / 2 / NR;
+        let isa = Isa::active();
+        let wp = w.data.as_slice().as_ptr();
+        let mut tmp = [0.0f32; 2 * NR];
+        let t = tmp.as_mut_ptr();
+        for jp in items {
+            // SAFETY: gate panel `jp` and up panel `jp + half_items` lie
+            // within `w.data`; caller contract for `a` and `out`.
+            unsafe {
+                let b = wp.add(jp * NR * k);
+                let bu = wp.add((jp + half_items) * NR * k);
+                tile(isa, 1, k, a, k, b, t, 2 * NR, NR, false, b, 0);
+                tile(isa, 1, k, a, k, bu, t.add(NR), 2 * NR, NR, false, b, 0);
+                let o = std::slice::from_raw_parts_mut(out.add(jp * NR), NR);
+                crate::ops::silu_mul(&tmp[..NR], &tmp[NR..], o);
+            }
+        }
+    }
+
+    /// Start of panel `item` of `w` (for prefetching; never dereferenced
+    /// here).
+    pub(crate) fn panel_ptr(w: &PackedWeight, item: usize) -> *const u8 {
+        (w.data.as_slice().as_ptr() as *const u8).wrapping_add(item * panel_bytes(w))
+    }
+
+    /// Bytes per panel of `w`.
+    pub(crate) fn panel_bytes(w: &PackedWeight) -> usize {
+        NR * w.k * 4
+    }
 }
 
 /// Round-1 prefill path (used for AVX2 / scalar, and for AVX-512 under
@@ -741,7 +856,8 @@ impl Scratch {
         if slot.as_ref().is_none_or(|v| v.len < len) {
             *slot = Some(AlignedVec::zeroed(len));
         }
-        slot.as_mut().map_or(std::ptr::null_mut(), |v| v.ptr.as_ptr())
+        slot.as_mut()
+            .map_or(std::ptr::null_mut(), |v| v.ptr.as_ptr())
     }
 }
 
@@ -868,8 +984,7 @@ fn prefill_avx512(
             0
         };
         if sc.ranges.len() < threads {
-            sc.ranges
-                .resize_with(threads, || Padded(AtomicU64::new(0)));
+            sc.ranges.resize_with(threads, || Padded(AtomicU64::new(0)));
         }
         for (t, r) in sc.ranges[..threads].iter().enumerate() {
             let (f, b) = (items * t / threads, items * (t + 1) / threads);
@@ -953,9 +1068,15 @@ fn prefill_avx512(
                                     let (kmode, apb) = if mode != APack::Private {
                                         (x86::MODE_ROW, src)
                                     } else if pack_now && part == 0 {
-                                        (x86::MODE_PACK, apk_t.add(q * m * kcs + r0 * kcp) as *const f32)
+                                        (
+                                            x86::MODE_PACK,
+                                            apk_t.add(q * m * kcs + r0 * kcp) as *const f32,
+                                        )
                                     } else {
-                                        (x86::MODE_PACKED, apk_t.add(q * m * kcs + r0 * kcp) as *const f32)
+                                        (
+                                            x86::MODE_PACKED,
+                                            apk_t.add(q * m * kcs + r0 * kcp) as *const f32,
+                                        )
                                     };
                                     let b = (wp as *const f32).add(panel * NR * k + pc * NR);
                                     let (c, ldc, ncols, accumulate) = if epi == Epi::SwiGlu {
@@ -996,8 +1117,10 @@ fn prefill_avx512(
                             unsafe {
                                 let gt = std::slice::from_raw_parts(ep.add(r_lo * NR), len);
                                 let up = std::slice::from_raw_parts(ep.add((m + r_lo) * NR), len);
-                                let res =
-                                    std::slice::from_raw_parts_mut(ep.add((2 * m + r_lo) * NR), len);
+                                let res = std::slice::from_raw_parts_mut(
+                                    ep.add((2 * m + r_lo) * NR),
+                                    len,
+                                );
                                 crate::ops::silu_mul(gt, up, res);
                                 for (r, row) in (r_lo..r_hi).zip(res.chunks_exact(NR)) {
                                     std::ptr::copy_nonoverlapping(
@@ -1424,7 +1547,11 @@ mod x86 {
     }
 
     /// AVX-512 GEMV: `c[0..ncols] = a[0..kc] . B` for one `kc x 32` panel,
-    /// 4-way unrolled over `p` (8 independent accumulators) with prefetch.
+    /// 4-way unrolled over `p` (8 independent accumulators). Every cache
+    /// line of the panel is software-prefetched 2 KiB ahead (a panel row is
+    /// two lines): on the decode path, which is bound by each core's
+    /// outstanding misses, this streams faster than prefetching every other
+    /// line and leaving the rest to the hardware (+2 to 6 % decode in A/B).
     ///
     /// # Safety
     /// AVX-512F must be available; `a` readable for `kc` floats, `b` for
@@ -1447,10 +1574,10 @@ mod x86 {
             let mut p = 0;
             while p + 4 <= kc {
                 let bp = b.add(p * NR);
-                _mm_prefetch::<_MM_HINT_T0>(bp.wrapping_add(PF) as *const i8);
-                _mm_prefetch::<_MM_HINT_T0>(bp.wrapping_add(PF + 32) as *const i8);
-                _mm_prefetch::<_MM_HINT_T0>(bp.wrapping_add(PF + 64) as *const i8);
-                _mm_prefetch::<_MM_HINT_T0>(bp.wrapping_add(PF + 96) as *const i8);
+                // The 8 cache lines of the 4 panel rows 2 KiB ahead.
+                for o in (0..4 * NR).step_by(16) {
+                    _mm_prefetch::<_MM_HINT_T0>(bp.wrapping_add(PF + o) as *const i8);
+                }
                 for u in 0..4 {
                     let av = _mm512_set1_ps(*a.add(p + u));
                     let r = bp.add(u * NR);

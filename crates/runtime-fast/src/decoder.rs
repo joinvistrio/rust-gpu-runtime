@@ -33,6 +33,15 @@
 //! - Attention: one pool task per head (vectorized RoPE, K/V store, then
 //!   causal attention for the chunk's queries in blocks of `QBLOCK`), exact
 //!   softmax.
+//! - Decode steps (one token per call) run as a single gang job per token
+//!   (`Pool::gang`, see `decode_step`): the threads go through every layer
+//!   and the lm_head together, phase by phase with barriers, each with a
+//!   stable home slice of every weight plus work stealing, each normalizing
+//!   the residual stream itself, prefetching its next slice while it waits
+//!   at a barrier. Same kernels and per-column summation order as the per-op
+//!   path, hence bit-identical results; `RGR_FAST_DECODE=0` selects the
+//!   per-op path (A/B), `RGR_DECODE_PF_KB` the barrier prefetch (default
+//!   512 KiB).
 //! - Prefill last-layer pruning (`forward_last_*` only): the last layer
 //!   computes K/V for every token (they enter the cache), but q, attention,
 //!   o_proj, the residual and the FFN only for the last token, whose logits
@@ -41,9 +50,9 @@
 //!   order (its o/gate-up/down products use the m = 1 GEMV kernel instead of
 //!   the m = 128 GEMM tile). `RGR_FAST_PRUNE=0` disables pruning (A/B).
 use crate::{
-    gemm::{matmul_t, matmul_t_acc, matmul_t_swiglu, PackedWeight},
+    gemm::{gemv, matmul_t, matmul_t_acc, matmul_t_swiglu, PackedWeight},
     ops,
-    pool::Pool,
+    pool::{Pool, Team},
 };
 use runtime_model::{ModelConfig, Weights};
 use std::{
@@ -94,6 +103,11 @@ struct Scratch {
     scores: Vec<f32>,
     /// `[head][dim]` rotated key of a decode token before the cache store.
     kbuf: Vec<f32>,
+    /// Decode step: one normalized-activation row per pool thread (each
+    /// thread normalizes the residual stream itself instead of waiting for
+    /// one thread to do it), rows `xn_stride` floats apart.
+    xn_team: Vec<f32>,
+    xn_stride: usize,
 }
 
 pub struct FastDecoder {
@@ -117,6 +131,15 @@ pub struct FastDecoder {
     /// GEMM epilogues: residual adds into `x` (`matmul_t_acc`) and fused
     /// SwiGLU (`matmul_t_swiglu`) instead of separate passes.
     fused: bool,
+    /// Decode steps (`n == 1`) run as one gang job per token (see
+    /// `decode_step`); `RGR_FAST_DECODE=0` uses the per-op dispatches of
+    /// `forward_chunk` instead (A/B; same results bit for bit).
+    gang_decode: bool,
+    /// Bytes of its next home range a decode thread prefetches while it
+    /// waits at a barrier (`RGR_DECODE_PF_KB`, default 512).
+    decode_pf: usize,
+    /// Work-stealing ranges of the decode step's phases.
+    work: WorkRanges,
     scratch: Mutex<Scratch>,
     prof: Profiler,
     identity: Arc<()>,
@@ -183,7 +206,8 @@ impl Profiler {
 }
 
 /// 2 MiB-aligned, zeroed `f32` buffer whose pages are all committed at
-/// creation (transparent huge pages advised on Linux unless `RGR_NO_THP=1`).
+/// creation (transparent huge pages advised on Linux unless `RGR_NO_THP`
+/// disables them, see `gemm::thp_disabled`).
 struct KvBuf {
     ptr: *mut f32,
     len: usize,
@@ -201,18 +225,17 @@ impl KvBuf {
         let bytes = (len * 4).next_multiple_of(KV_ALIGN);
         let layout = std::alloc::Layout::from_size_align(bytes, KV_ALIGN).expect("kv layout");
         // SAFETY: nonzero size.
-        let raw = unsafe { std::alloc::alloc_zeroed(layout) };
+        let raw = unsafe { std::alloc::alloc(layout) };
         if raw.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
-        advise_huge(raw, bytes);
-        // Commit every page now (a zeroed allocation is mapped lazily), so
-        // page faults never land inside a forward call. Volatile so the
-        // stores of the (already zero) values are kept.
-        for off in (0..bytes).step_by(4096) {
-            // SAFETY: `off < bytes`.
-            unsafe { std::ptr::write_volatile(raw.add(off), 0u8) };
-        }
+        // Advise huge pages before the first touch, then zero (and thereby
+        // commit) every page now, so page faults never land inside a forward
+        // call. (`alloc_zeroed` would fault the pages in as 4 KiB pages
+        // before the advice, unless THP is in `always` mode.)
+        crate::gemm::advise_huge(raw, bytes);
+        // SAFETY: `raw` is valid for `bytes` bytes; zero bits are valid f32s.
+        unsafe { std::ptr::write_bytes(raw, 0, bytes) };
         Self {
             ptr: raw.cast(),
             len,
@@ -240,25 +263,6 @@ impl Drop for KvBuf {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn advise_huge(ptr: *mut u8, bytes: usize) {
-    extern "C" {
-        fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
-    }
-    const MADV_HUGEPAGE: i32 = 14;
-    if std::env::var_os("RGR_NO_THP").is_some_and(|v| v != "0") {
-        return;
-    }
-    // SAFETY: `ptr..ptr + bytes` is a live allocation owned by the caller;
-    // the advice is only a hint (failure is ignored).
-    unsafe {
-        madvise(ptr.cast(), bytes, MADV_HUGEPAGE);
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn advise_huge(_ptr: *mut u8, _bytes: usize) {}
-
 /// `RGR_FAST_EPILOGUE=0` replaces the fused GEMM epilogues by separate
 /// SiLU and residual-add passes (read once; for A/B comparisons).
 fn fused_epilogues() -> bool {
@@ -270,6 +274,128 @@ fn fused_epilogues() -> bool {
 fn prune_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RGR_FAST_PRUNE").is_none_or(|v| v != "0"))
+}
+
+/// `RGR_FAST_DECODE=0` turns the gang decode step off (read once).
+fn gang_decode_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RGR_FAST_DECODE").is_none_or(|v| v != "0"))
+}
+
+/// Default of [`FastDecoder`]'s barrier prefetch (`RGR_DECODE_PF_KB`).
+const DECODE_PF_DEFAULT: usize = 512 << 10;
+/// Bytes prefetched per step while waiting at a decode barrier.
+const PF_STEP: usize = 4096;
+
+/// `RGR_DECODE_PF_KB`: see `FastDecoder::decode_pf` (read once).
+fn decode_prefetch_bytes() -> usize {
+    static V: OnceLock<usize> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("RGR_DECODE_PF_KB")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map_or(DECODE_PF_DEFAULT, |kb| kb * 1024)
+    })
+}
+
+/// Work items of the decode step's phases: per phase parity (`0`/`1`), one
+/// range `front | back << 32` per thread. A thread takes items from the
+/// front of its own range (its home slice, the same every token), and when
+/// it is empty steals from the back of the others' (so a slow or preempted
+/// core does not hold the phase up). Phases alternate parities: a thread
+/// publishes its range of phase `p + 1` just before the barrier that ends
+/// phase `p`, when no thread can still be taking items of phase `p - 1`.
+struct WorkRanges {
+    slots: Vec<Padded<AtomicU64>>,
+}
+
+/// One value per cache-line pair (no false sharing between thread ranges).
+#[repr(align(128))]
+struct Padded<T>(T);
+
+impl WorkRanges {
+    fn new() -> Self {
+        Self {
+            slots: (0..2 * crate::pool::MAX_THREADS)
+                .map(|_| Padded(AtomicU64::new(0)))
+                .collect(),
+        }
+    }
+
+    fn set(&self, parity: usize, t: usize, r: std::ops::Range<usize>) {
+        debug_assert!(r.end < 1 << 31);
+        self.slots[parity * crate::pool::MAX_THREADS + t]
+            .0
+            .store(r.start as u64 | (r.end as u64) << 32, Ordering::Relaxed);
+    }
+
+    /// Home ranges of `n` items for `nt` threads (before a job starts).
+    fn reset(&self, parity: usize, nt: usize, n: usize) {
+        for t in 0..nt {
+            self.set(parity, t, split(n, nt, t));
+        }
+    }
+
+    /// The next item for thread `t` of `nt`: the front of its own range,
+    /// else the back of another one.
+    fn next(&self, parity: usize, t: usize, nt: usize) -> Option<usize> {
+        let base = parity * crate::pool::MAX_THREADS;
+        let unpack = |s: u64| ((s & 0xffff_ffff) as usize, (s >> 32) as usize);
+        let own = &self.slots[base + t].0;
+        let mut s = own.load(Ordering::Relaxed);
+        loop {
+            let (f, b) = unpack(s);
+            if f >= b {
+                break;
+            }
+            match own.compare_exchange_weak(s, s + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Some(f),
+                Err(x) => s = x,
+            }
+        }
+        for d in 1..nt {
+            let r = &self.slots[base + (t + d) % nt].0;
+            let mut s = r.load(Ordering::Relaxed);
+            loop {
+                let (f, b) = unpack(s);
+                if f >= b {
+                    break;
+                }
+                match r.compare_exchange_weak(
+                    s,
+                    s - (1 << 32),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return Some(b - 1),
+                    Err(x) => s = x,
+                }
+            }
+        }
+        None
+    }
+}
+
+/// What a decode thread prefetches while it waits at a barrier: nothing, or
+/// the start of its next home range of weight panels (`true`: (gate, up)
+/// panel pairs). (Prefetching the next home heads' K/V entries the same way
+/// measured +0.3 %, within noise, so attention is not prefetched.)
+#[derive(Clone, Copy)]
+enum Next<'a> {
+    Nothing,
+    Weight(&'a PackedWeight, bool),
+}
+
+/// Panel width of the packed weights.
+#[inline]
+fn gemm_nr() -> usize {
+    crate::gemm::NR
+}
+
+/// The `t`-th of `parts` contiguous, balanced subranges of `0..n`.
+#[inline]
+fn split(n: usize, parts: usize, t: usize) -> std::ops::Range<usize> {
+    n * t / parts..n * (t + 1) / parts
 }
 
 /// Rotated keys (transposed) and values for every layer, bound to one decoder.
@@ -353,6 +479,12 @@ struct Ptr(*mut f32);
 unsafe impl Send for Ptr {}
 unsafe impl Sync for Ptr {}
 impl Ptr {
+    /// The raw pointer (a method, so closures capture the `Send + Sync`
+    /// wrapper rather than the bare pointer field).
+    #[inline]
+    fn p(&self) -> *mut f32 {
+        self.0
+    }
     /// SAFETY: caller guarantees `[off, off + len)` is in bounds and not
     /// accessed concurrently through another slice.
     #[allow(clippy::mut_from_ref)]
@@ -437,6 +569,8 @@ impl FastDecoder {
             act: vec![0.0; cap * i],
             scores: vec![0.0; c.num_heads * QBLOCK * seq],
             kbuf: vec![0.0; h],
+            xn_team: vec![0.0; threads.max(1) * h.next_multiple_of(16)],
+            xn_stride: h.next_multiple_of(16),
         };
         Ok(Self {
             pool: Pool::new(threads),
@@ -451,6 +585,9 @@ impl FastDecoder {
             khead,
             prune: prune_enabled(),
             fused: fused_epilogues(),
+            gang_decode: gang_decode_enabled(),
+            decode_pf: decode_prefetch_bytes(),
+            work: WorkRanges::new(),
             scratch: Mutex::new(scratch),
             prof: Profiler::default(),
             identity: Arc::new(()),
@@ -483,6 +620,21 @@ impl FastDecoder {
     pub fn set_variant(&mut self, prune: bool, fused: bool) {
         self.prune = prune;
         self.fused = fused;
+    }
+
+    /// Bytes a decode thread prefetches while waiting at a barrier.
+    #[doc(hidden)]
+    pub fn decode_prefetch_bytes(&self) -> usize {
+        self.decode_pf
+    }
+
+    /// Overrides the decode-step switches read from the environment
+    /// (`RGR_FAST_DECODE`, `RGR_DECODE_PF_KB`), for A/B benchmarks and tests.
+    /// Both decode paths compute the same function bit for bit.
+    #[doc(hidden)]
+    pub fn set_decode_variant(&mut self, gang: bool, prefetch_bytes: usize) {
+        self.gang_decode = gang;
+        self.decode_pf = prefetch_bytes;
     }
 
     /// A new, empty cache for this decoder. The allocation (all layers, the
@@ -605,6 +757,26 @@ impl FastDecoder {
         let n = tokens.len();
         let mut guard = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let s = &mut *guard;
+        if n == 1 && self.gang_decode {
+            let slot = cache.len;
+            let finite = match output {
+                Output::Last(out) => self.decode_step(s, tokens[0], positions[0], slot, cache, out),
+                Output::All(out) => {
+                    let mut logits = vec![0.0; v];
+                    let ok = self.decode_step(s, tokens[0], positions[0], slot, cache, &mut logits);
+                    if ok {
+                        out.push(logits);
+                    }
+                    ok
+                }
+            };
+            if !finite {
+                return Err(err("nonfinite output"));
+            }
+            cache.len += 1;
+            cache.next_position = positions[0] + 1;
+            return Ok(());
+        }
         let mut finite = true;
         let mut start = 0;
         while start < n {
@@ -759,6 +931,320 @@ impl FastDecoder {
         }
     }
 
+    /// One head of a decode token: RoPE of q (in place, scaled) and k (into
+    /// `kb`), K/V store at `slot`, then attention over `slot + 1` positions
+    /// into `out`. Returns false if the new K or V entry is not finite.
+    ///
+    /// # Safety
+    /// `qkv` points to the token's `[q | k | v]` row; head `hd`'s columns of
+    /// it, `out` (`dim` floats), `kb` (`dim`), `sc` (`>= slot + 1`) and the
+    /// head's K/V planes `kt` / `vh` are accessed by no other thread
+    /// meanwhile; `slot < max_seq`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn decode_head(
+        &self,
+        hd: usize,
+        pos: usize,
+        slot: usize,
+        qkv: Ptr,
+        kt: &mut [f32],
+        vh: &mut [f32],
+        sc: &mut [f32],
+        kb: &mut [f32],
+        out: &mut [f32],
+    ) -> bool {
+        let c = &self.config;
+        let h = c.hidden_size;
+        let dim = h / c.num_heads;
+        let scale = (1.0 / (dim as f64).sqrt()) as f32;
+        let (cs, sn) = (
+            &self.cos2[pos * dim..(pos + 1) * dim],
+            &self.sin2[pos * dim..(pos + 1) * dim],
+        );
+        // SAFETY: head `hd`'s q, k and v columns (caller contract).
+        let (q, k, v) = unsafe {
+            (
+                qkv.slice(hd * dim, dim),
+                qkv.slice_ref(h + hd * dim, dim),
+                qkv.slice_ref(2 * h + hd * dim, dim),
+            )
+        };
+        ops::rope_inplace(q, cs, sn, scale);
+        ops::rope_into(k, cs, sn, 1.0, kb);
+        ops::store_keys(kb, 1, dim, kt, slot);
+        vh[slot * dim..(slot + 1) * dim].copy_from_slice(v);
+        let ok = ops::all_finite(kb) && ops::all_finite(v);
+        ops::attention_row(q, kt, vh, slot + 1, sc, out);
+        ok
+    }
+
+    /// A decode token (`n == 1`) as one gang job: the pool's threads run
+    /// every layer together, phase by phase, separated by barriers:
+    /// - q/k/v projections (each thread first RMS-normalizes the residual
+    ///   stream into its own row: no serial step and no barrier for it);
+    /// - per head: RoPE, K/V store and attention;
+    /// - o projection + residual;
+    /// - norm (per thread), gate/up projection + SwiGLU;
+    /// - down projection + residual;
+    ///
+    /// then the final norm (per thread) and the lm_head. The work items of
+    /// a phase (weight panels, panel pairs or heads) are split into one
+    /// contiguous home range per thread, the same every token, so a thread
+    /// streams the same weight bytes each token; a thread that runs out
+    /// steals from the back of the others' ranges ([`WorkRanges`]), so a
+    /// slower core does not hold the phase up. While it waits at a barrier
+    /// a thread prefetches the start of its next home range (up to
+    /// `decode_pf` bytes), using its otherwise idle memory bandwidth.
+    ///
+    /// Kernels and per-column summation order are those of the per-op path
+    /// (`forward_chunk` with `m = 1`), so results are bit-identical to it
+    /// and independent of the thread count. Returns false if the token's
+    /// new K/V entries, its final hidden state or its logits are not finite.
+    fn decode_step(
+        &self,
+        s: &mut Scratch,
+        tok: u32,
+        pos: usize,
+        slot: usize,
+        cache: &mut FastKvCache,
+        logits: &mut [f32],
+    ) -> bool {
+        let c = &self.config;
+        let (h, i, heads, v) = (
+            c.hidden_size,
+            c.intermediate_size,
+            c.num_heads,
+            c.vocab_size,
+        );
+        let dim = h / heads;
+        let seq = c.max_sequence_length;
+        let eps = c.rms_norm_eps;
+        let khead = self.khead;
+        let tok = tok as usize;
+        let emb = &self.embedding[tok * h..(tok + 1) * h];
+        let x = Ptr(s.x.as_mut_ptr());
+        let qkv = Ptr(s.qkv.as_mut_ptr());
+        let attn = Ptr(s.attn.as_mut_ptr());
+        let gu = Ptr(s.gu.as_mut_ptr());
+        let act = Ptr(s.act.as_mut_ptr());
+        let scores = Ptr(s.scores.as_mut_ptr());
+        let kbuf = Ptr(s.kbuf.as_mut_ptr());
+        let xn_team = Ptr(s.xn_team.as_mut_ptr());
+        let xn_stride = s.xn_stride;
+        assert!(s.xn_team.len() >= self.pool.threads() * xn_stride);
+        let kv_base = Ptr(cache.buf.as_mut_ptr());
+        let (layer_len, k_len) = (cache.layer_len, cache.k_len);
+        assert_eq!(logits.len(), v);
+        let logits_p = Ptr(logits.as_mut_ptr());
+        let finite = AtomicBool::new(true);
+        let prof = &self.prof;
+        let pf = self.decode_pf;
+        let work = &self.work;
+        // Gate/up items: (gate, up) panel pairs with the fused SwiGLU, else
+        // panels (then a separate SiLU phase).
+        let swiglu_items = gemv::swiglu_items(&self.layers[0].gate_up);
+        let gu_items = swiglu_items.unwrap_or_else(|| gemv::items(&self.layers[0].gate_up));
+        let qkv_items = gemv::items(&self.layers[0].qkv);
+        let nt0 = self.pool.threads();
+        // Home ranges of the first phase, before the job starts.
+        work.reset(0, nt0, qkv_items);
+
+        let body = |t: usize, team: &Team| {
+            let nt = team.size();
+            if nt != nt0 {
+                // Serial (nested) call: this thread owns every item.
+                work.set(0, 0, 0..qkv_items);
+            }
+            let mut stamp = (t == 0 && prof.on.load(Ordering::Relaxed)).then(Instant::now);
+            // Thread 0's wall time since the last lap goes to `slot`.
+            let mut lap = |slot: usize| {
+                if let Some(st) = stamp.as_mut() {
+                    let now = Instant::now();
+                    prof.ns[slot].fetch_add((now - *st).as_nanos() as u64, Ordering::Relaxed);
+                    *st = now;
+                }
+            };
+            // SAFETY: row `t` of the team rows is this thread's alone.
+            let xn = unsafe { xn_team.slice(t * xn_stride, h) };
+            // Phase `ph` takes its items from work ranges `ph % 2`.
+            let ph = std::cell::Cell::new(0usize);
+            let next = || work.next(ph.get() % 2, t, nt);
+            // Ends the phase: publishes this thread's home range of the next
+            // phase (`n` items of `w`; pairs if `pairs`), then waits at the
+            // barrier, prefetching that range's start meanwhile.
+            let end_phase = |n: usize, next_data: Next<'_>| {
+                let r = split(n, nt, t);
+                work.set((ph.get() + 1) % 2, t, r.clone());
+                // Memory regions of this thread's next home items.
+                let region = |j: usize| -> Option<(*const u8, usize)> {
+                    match next_data {
+                        Next::Nothing => None,
+                        Next::Weight(w, false) => {
+                            // The home panels (contiguous).
+                            (j == 0 && !r.is_empty()).then(|| {
+                                let p = gemv::panel_ptr(w, r.start);
+                                (p, r.len() * gemv::panel_bytes(w))
+                            })
+                        }
+                        Next::Weight(w, true) => {
+                            // Gate and up panel of each home pair, in turn.
+                            let item = r.start + j / 2;
+                            (item < r.end).then(|| {
+                                let up = if j % 2 == 1 { w.n() / 2 / gemm_nr() } else { 0 };
+                                (gemv::panel_ptr(w, item + up), gemv::panel_bytes(w))
+                            })
+                        }
+                    }
+                };
+                // While waiting, prefetch those regions in order, `PF_STEP`
+                // bytes per step, up to `pf` bytes in all.
+                let (mut j, mut off, mut done) = (0usize, 0usize, 0usize);
+                team.barrier_while(|| {
+                    while done < pf {
+                        let Some((p, len)) = region(j) else {
+                            return false;
+                        };
+                        if off >= len {
+                            (j, off) = (j + 1, 0);
+                            continue;
+                        }
+                        let step = PF_STEP.min(len - off);
+                        ops::prefetch_bytes(p.wrapping_add(off), step);
+                        off += step;
+                        done += step;
+                        return true;
+                    }
+                    false
+                });
+                ph.set(ph.get() + 1);
+            };
+            let mut ok = true;
+            for (l, layer) in self.layers.iter().enumerate() {
+                // SAFETY: layer `l`'s K and V planes lie inside the cache.
+                let kc = Ptr(unsafe { kv_base.p().add(l * layer_len) });
+                let vc = Ptr(unsafe { kc.p().add(k_len) });
+                // SAFETY: `x` is complete (previous barrier) and is not
+                // written before the barrier after the attention (layer 0
+                // reads the embedding row instead).
+                let src: &[f32] = if l == 0 {
+                    emb
+                } else {
+                    unsafe { x.slice_ref(0, h) }
+                };
+                ops::rmsnorm(src, &layer.attn_norm, eps, xn);
+                lap(NORM);
+                while let Some(jp) = next() {
+                    // SAFETY: every panel's columns of the qkv row are
+                    // written by one item.
+                    unsafe { gemv::range(xn.as_ptr(), &layer.qkv, jp..jp + 1, qkv.p(), false) };
+                }
+                lap(GEMM);
+                end_phase(heads, Next::Nothing);
+                while let Some(hd) = next() {
+                    // SAFETY: head `hd` is one item: its q/k/v/attn columns,
+                    // K/V planes, scores and kbuf rows are touched by this
+                    // thread only; the qkv row is complete (barrier).
+                    ok &= unsafe {
+                        self.decode_head(
+                            hd,
+                            pos,
+                            slot,
+                            qkv,
+                            kc.slice(hd * khead, khead),
+                            vc.slice(hd * seq * dim, seq * dim),
+                            scores.slice(hd * QBLOCK * seq, seq),
+                            kbuf.slice(hd * dim, dim),
+                            attn.slice(hd * dim, dim),
+                        )
+                    };
+                }
+                if l == 0 && t == 0 {
+                    // SAFETY: nobody reads `x` in layer 0 before the barrier.
+                    unsafe { x.slice(0, h) }.copy_from_slice(emb);
+                }
+                lap(ATTENTION);
+                end_phase(gemv::items(&layer.o), Next::Weight(&layer.o, false));
+                lap(ATTENTION);
+                while let Some(jp) = next() {
+                    // SAFETY: the attn row is complete (barrier); every x
+                    // column block is updated by one item.
+                    unsafe { gemv::range(attn.p(), &layer.o, jp..jp + 1, x.p(), true) };
+                }
+                end_phase(
+                    gu_items,
+                    Next::Weight(&layer.gate_up, swiglu_items.is_some()),
+                );
+                lap(GEMM);
+                // SAFETY: `x` is complete (barrier) and not written before
+                // the next barrier.
+                ops::rmsnorm(unsafe { x.slice_ref(0, h) }, &layer.ffn_norm, eps, xn);
+                lap(NORM);
+                if swiglu_items.is_some() {
+                    while let Some(jp) = next() {
+                        // SAFETY: every act column block is written by one item.
+                        unsafe {
+                            gemv::swiglu_range(xn.as_ptr(), &layer.gate_up, jp..jp + 1, act.p())
+                        };
+                    }
+                } else {
+                    while let Some(jp) = next() {
+                        // SAFETY: every panel of the gu row is written once.
+                        unsafe {
+                            gemv::range(xn.as_ptr(), &layer.gate_up, jp..jp + 1, gu.p(), false)
+                        };
+                    }
+                    end_phase(nt, Next::Nothing);
+                    // Item `j`: SiLU of the `j`-th slice of the columns.
+                    while let Some(j) = next() {
+                        let r = split(i, nt, j);
+                        // SAFETY: gu is complete (barrier); disjoint act slices.
+                        let (g, u, o) = unsafe {
+                            (
+                                gu.slice_ref(r.start, r.len()),
+                                gu.slice_ref(i + r.start, r.len()),
+                                act.slice(r.start, r.len()),
+                            )
+                        };
+                        ops::silu_mul(g, u, o);
+                    }
+                }
+                end_phase(gemv::items(&layer.down), Next::Weight(&layer.down, false));
+                while let Some(jp) = next() {
+                    // SAFETY: act is complete (barrier); every x column block
+                    // is updated by one item.
+                    unsafe { gemv::range(act.p(), &layer.down, jp..jp + 1, x.p(), true) };
+                }
+                match self.layers.get(l + 1) {
+                    Some(nl) => end_phase(qkv_items, Next::Weight(&nl.qkv, false)),
+                    None => end_phase(
+                        gemv::items(&self.lm_head),
+                        Next::Weight(&self.lm_head, false),
+                    ),
+                }
+                lap(GEMM);
+            }
+            // SAFETY: `x` is complete and no longer written.
+            let xf = unsafe { x.slice_ref(0, h) };
+            ops::rmsnorm(xf, &self.final_norm, eps, xn);
+            while let Some(jp) = next() {
+                // SAFETY: every logits column block is written by one item.
+                unsafe { gemv::range(xn.as_ptr(), &self.lm_head, jp..jp + 1, logits_p.p(), false) };
+                let cols = (jp * gemm_nr()).min(v)..((jp + 1) * gemm_nr()).min(v);
+                // SAFETY: the columns just written by this thread.
+                ok &= ops::all_finite(unsafe { logits_p.slice_ref(cols.start, cols.len()) });
+            }
+            if t == 0 {
+                ok &= ops::all_finite(xf);
+            }
+            lap(LM_HEAD);
+            if !ok {
+                finite.store(false, Ordering::Relaxed);
+            }
+        };
+        self.pool.gang(body);
+        finite.into_inner()
+    }
+
     /// Prefill attention for `m > 1` tokens at positions `pos0..` (cache
     /// slots `slot0..`), queries `r0..m` only (outputs compact at the start of
     /// `s.attn`). One pool task per head, which keeps that head's data in one
@@ -796,14 +1282,27 @@ impl FastDecoder {
             // SAFETY: head `hd` owns columns `hd*dim..(hd+1)*dim` of every
             // q/k/v/attn row (q rotated in place), its own K/V cache planes
             // and scores rows; validation bounds `slot0 + m <= seq`. The k/v
-            // columns are only read, so the strided view of this head's k
-            // columns (`ks`) only overlaps other heads' q columns that it
-            // never reads.
+            // columns are only read. This head's k columns are read through
+            // a raw pointer, row by row (`rope_store_keys_raw`), so no
+            // reference spans the other heads' q columns that their tasks
+            // rotate in place meanwhile.
             let kt = unsafe { kc.slice(hd * khead, khead) };
             let vh = unsafe { vc.slice(hd * seq * dim, seq * dim) };
             let sc = unsafe { scores.slice(hd * QBLOCK * seq, QBLOCK * seq) };
-            let ks = unsafe { qkv.slice_ref(h + hd * dim, (m - 1) * 3 * h + dim) };
-            ops::rope_store_keys(ks, 3 * h, m, dim, cos_t, sin_t, seq, pos0, kt, slot0);
+            unsafe {
+                ops::rope_store_keys_raw(
+                    qkv.p().add(h + hd * dim),
+                    3 * h,
+                    m,
+                    dim,
+                    cos_t,
+                    sin_t,
+                    seq,
+                    pos0,
+                    kt,
+                    slot0,
+                )
+            };
             for t in 0..m {
                 let v = unsafe { qkv.slice_ref(t * 3 * h + 2 * h + hd * dim, dim) };
                 vh[(slot0 + t) * dim..(slot0 + t + 1) * dim].copy_from_slice(v);

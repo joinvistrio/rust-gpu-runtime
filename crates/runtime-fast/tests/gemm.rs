@@ -233,7 +233,11 @@ fn acc_epilogue_matches_reference() {
         let (r, mag) = reference(&a, &w, m, n, k);
         let pw = PackedWeight::new(&w, n, k);
         let want: Vec<f64> = r.iter().zip(&base).map(|(&x, &b)| x + b as f64).collect();
-        let mag2: Vec<f64> = mag.iter().zip(&base).map(|(&g, &b)| g + b.abs() as f64).collect();
+        let mag2: Vec<f64> = mag
+            .iter()
+            .zip(&base)
+            .map(|(&g, &b)| g + b.abs() as f64)
+            .collect();
         for isa in Isa::supported() {
             for pool in &pools {
                 let mut out = base.clone();
@@ -243,13 +247,22 @@ fn acc_epilogue_matches_reference() {
                     &want,
                     &mag2,
                     k + 1,
-                    &format!("acc m={m} n={n} k={k} isa={isa:?} threads={}", pool.threads()),
+                    &format!(
+                        "acc m={m} n={n} k={k} isa={isa:?} threads={}",
+                        pool.threads()
+                    ),
                 );
             }
         }
         let mut out = base.clone();
         matmul_t_acc(&a, m, k, &pw, &mut out, &pools[2]);
-        check(&out, &want, &mag2, k + 1, &format!("acc default m={m} n={n} k={k}"));
+        check(
+            &out,
+            &want,
+            &mag2,
+            k + 1,
+            &format!("acc default m={m} n={n} k={k}"),
+        );
     }
     // k = 0 leaves the output untouched.
     let pw = PackedWeight::new(&[], 4, 0);
@@ -306,7 +319,10 @@ fn swiglu_epilogue_matches_reference() {
                 matmul_t_swiglu_isa(&a, m, k, &pw, &mut out, pool, isa);
                 check_sw(
                     &out,
-                    &format!("swiglu m={m} i={i} k={k} isa={isa:?} threads={}", pool.threads()),
+                    &format!(
+                        "swiglu m={m} i={i} k={k} isa={isa:?} threads={}",
+                        pool.threads()
+                    ),
                 );
             }
         }
@@ -364,7 +380,13 @@ fn round1_kernels_match_reference() {
         for isa in Isa::supported() {
             let mut out = vec![f32::NAN; m * n];
             matmul_t_round1(&a, m, k, &pw, &mut out, &pool, isa);
-            check(&out, &r, &mag, k, &format!("round1 m={m} n={n} k={k} {isa:?}"));
+            check(
+                &out,
+                &r,
+                &mag,
+                k,
+                &format!("round1 m={m} n={n} k={k} {isa:?}"),
+            );
         }
     }
 }
@@ -493,4 +515,72 @@ fn pool_propagates_panics_and_survives() {
         total.fetch_add(1, Ordering::Relaxed);
     });
     assert_eq!(total.load(Ordering::Relaxed), 100);
+}
+
+#[test]
+fn pool_gang_runs_all_shares_together_with_barriers() {
+    // Parked workers (spin 0) must be woken and joined, never skipped.
+    for spin in [
+        std::time::Duration::ZERO,
+        std::time::Duration::from_micros(300),
+    ] {
+        for threads in 1..=4 {
+            let pool = Pool::with_spin(threads, spin);
+            for round in 0..300 {
+                if round % 50 == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let slots: Vec<AtomicUsize> = (0..threads).map(|_| AtomicUsize::new(0)).collect();
+                let sizes = AtomicUsize::new(0);
+                pool.gang(|t, team| {
+                    assert_eq!(team.size(), threads);
+                    sizes.fetch_add(1, Ordering::Relaxed);
+                    for phase in 1..=5 {
+                        slots[t].store(phase * 10 + t, Ordering::Relaxed);
+                        team.barrier();
+                        // Every share's write of this phase is visible.
+                        for (u, s) in slots.iter().enumerate() {
+                            assert_eq!(s.load(Ordering::Relaxed), phase * 10 + u);
+                        }
+                        team.barrier();
+                    }
+                });
+                assert_eq!(sizes.load(Ordering::Relaxed), threads, "round {round}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pool_gang_nested_is_serial_and_panics_propagate() {
+    let pool = Pool::new(4);
+    let inner = Pool::new(3);
+    let calls = AtomicUsize::new(0);
+    pool.gang(|_, _| {
+        inner.gang(|t, team| {
+            assert_eq!((t, team.size()), (0, 1));
+            team.barrier();
+            calls.fetch_add(1, Ordering::Relaxed);
+        });
+    });
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    for bad in 0..4 {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.gang(|t, team| {
+                team.barrier();
+                if t == bad {
+                    panic!("boom");
+                }
+                // The other shares unwind out of this barrier.
+                team.barrier();
+            });
+        }));
+        assert!(r.is_err(), "share {bad} panicked");
+    }
+    let total = AtomicUsize::new(0);
+    pool.gang(|_, team| {
+        team.barrier_while(|| false);
+        total.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(total.load(Ordering::Relaxed), 4);
 }

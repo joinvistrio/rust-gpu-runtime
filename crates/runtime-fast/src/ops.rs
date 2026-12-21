@@ -176,6 +176,23 @@ pub fn prefetch(p: *const f32, n: usize) {
     let _ = (p, n);
 }
 
+/// Hints that the `n` bytes from `p` will soon be read (prefetch into L1,
+/// one hint per 64-byte line). Never faults and never dereferences `p`.
+#[inline]
+pub fn prefetch_bytes(p: *const u8, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    for off in (0..n).step_by(64) {
+        // SAFETY: a prefetch is a hint; it cannot fault.
+        unsafe {
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
+                p.wrapping_add(off) as *const i8,
+            )
+        };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (p, n);
+}
+
 /// Hints that the `n` floats from `p` will soon be written (prefetch for
 /// ownership). Never faults and never dereferences `p`.
 #[inline]
@@ -264,11 +281,57 @@ pub fn rope_store_keys(
     if rows == 0 || dim == 0 {
         return;
     }
+    assert!(
+        src_stride >= dim && src.len() >= (rows - 1) * src_stride + dim,
+        "rope_store_keys source"
+    );
+    // SAFETY: the rows read lie inside `src` (checked above), which is
+    // borrowed for the whole call.
+    unsafe {
+        rope_store_keys_raw(
+            src.as_ptr(),
+            src_stride,
+            rows,
+            dim,
+            cos_t,
+            sin_t,
+            tstride,
+            pos0,
+            kt,
+            slot0,
+        )
+    }
+}
+
+/// [`rope_store_keys`] reading the source rows through a raw pointer, for
+/// callers whose rows are interleaved with memory that other threads write
+/// meanwhile (e.g. one head's k columns of a `[q | k | v]` row block whose
+/// q columns other heads' tasks rotate in place): only the `dim` values of
+/// each row are read, and no reference to the gaps between rows is formed.
+///
+/// # Safety
+/// For every `r < rows`, `src + r * src_stride .. + dim` must be readable
+/// and not written by anyone during the call.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn rope_store_keys_raw(
+    src: *const f32,
+    src_stride: usize,
+    rows: usize,
+    dim: usize,
+    cos_t: &[f32],
+    sin_t: &[f32],
+    tstride: usize,
+    pos0: usize,
+    kt: &mut [f32],
+    slot0: usize,
+) {
+    if rows == 0 || dim == 0 {
+        return;
+    }
     let half = dim / 2;
     assert!(
         dim.is_multiple_of(2)
             && src_stride >= dim
-            && src.len() >= (rows - 1) * src_stride + dim
             && pos0 + rows <= tstride
             && cos_t.len() >= half * tstride
             && sin_t.len() >= half * tstride
@@ -279,7 +342,8 @@ pub fn rope_store_keys(
     #[cfg(target_arch = "x86_64")]
     if simd_enabled() {
         // SAFETY: AVX-512F detected; every access is bounded by the checks
-        // above (partial blocks use masked gathers/loads/stores).
+        // above and the caller's contract (partial blocks use masked
+        // gathers/loads/stores, masked-off lanes are never dereferenced).
         unsafe {
             avx::rope_store_keys(
                 src, src_stride, rows, dim, cos_t, sin_t, tstride, pos0, kt, slot0,
@@ -298,13 +362,9 @@ pub fn rope_store_keys(
             s2[2 * j] = -sn;
             s2[2 * j + 1] = sn;
         }
-        rope_into(
-            &src[r * src_stride..r * src_stride + dim],
-            &c2,
-            &s2,
-            1.0,
-            &mut tmp,
-        );
+        // SAFETY: row `r`'s `dim` values (caller contract).
+        let row = unsafe { std::slice::from_raw_parts(src.add(r * src_stride), dim) };
+        rope_into(row, &c2, &s2, 1.0, &mut tmp);
         store_keys(&tmp, 1, dim, kt, slot0 + r);
     }
 }
@@ -484,13 +544,16 @@ mod avx {
     }
 
     /// Vector `exp` (Cephes `expf` polynomial, ~1 ulp on the clamped range).
-    /// NaN inputs propagate.
+    /// NaN inputs propagate. Arguments above ln(f32::MAX) ~ 88.72 overflow to
+    /// `+inf` (the upper clamp, 89, still gives `n = 128`, and `scalef`
+    /// overflows), so `silu(g) = g / (1 + exp(-g))` is `-0` for
+    /// `g < -88.72` and NaN for `g = -inf`, like the scalar path.
     #[inline]
     #[target_feature(enable = "avx512f")]
     unsafe fn exp(x: __m512) -> __m512 {
         // `max(lo, x)` / `min(hi, x)` return `x` when it is NaN.
         let x = _mm512_min_ps(
-            _mm512_set1_ps(88.72),
+            _mm512_set1_ps(89.0),
             _mm512_max_ps(_mm512_set1_ps(-103.9), x),
         );
         let n = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(
@@ -545,7 +608,7 @@ mod avx {
     #[target_feature(enable = "avx512f")]
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn rope_store_keys(
-        src: &[f32],
+        src: *const f32,
         src_stride: usize,
         rows: usize,
         dim: usize,
@@ -557,12 +620,7 @@ mod avx {
         slot0: usize,
     ) {
         use super::KB;
-        let (ps, pd, pc, pn) = (
-            src.as_ptr(),
-            kt.as_mut_ptr(),
-            cos_t.as_ptr(),
-            sin_t.as_ptr(),
-        );
+        let (ps, pd, pc, pn) = (src, kt.as_mut_ptr(), cos_t.as_ptr(), sin_t.as_ptr());
         let lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         let end = slot0 + rows;
         let mut b = slot0 / KB;
@@ -994,6 +1052,56 @@ mod tests {
         let mut nan = [0.0f32];
         unsafe { avx::exp_slice(&[f32::NAN], &mut nan) };
         assert!(nan[0].is_nan());
+    }
+
+    #[test]
+    fn exp_overflow_and_silu_extremes() {
+        let gates = [
+            -1000.0f32,
+            -104.0,
+            -89.0,
+            -88.8,
+            -88.7,
+            -50.0,
+            0.0,
+            50.0,
+            89.0,
+            1000.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        let up = vec![1.5f32; gates.len()];
+        let (mut a, mut b) = (vec![0.0; gates.len()], vec![0.0; gates.len()]);
+        silu_mul(&gates, &up, &mut a);
+        scalar::silu_mul(&gates, &up, &mut b);
+        for ((&g, &x), &y) in gates.iter().zip(&a).zip(&b) {
+            if g.is_nan() || g == f32::NEG_INFINITY {
+                // -inf / (1 + inf) = NaN, as in IEEE scalar arithmetic.
+                assert!(x.is_nan() && y.is_nan(), "silu({g}): {x} {y}");
+            } else if g < -88.73 {
+                // exp(-g) overflows: g / inf = -0 (no saturated denominator).
+                assert!(x == 0.0 && x.is_sign_negative(), "silu({g}) = {x}");
+                assert_eq!(x.to_bits(), y.to_bits());
+            } else if g.is_infinite() {
+                assert_eq!(x, f32::INFINITY);
+                assert_eq!(y, f32::INFINITY);
+            } else {
+                let want = f64::from(g) / (1.0 + (-f64::from(g)).exp()) * 1.5;
+                let tol = 1e-6 * want.abs().max(1e-30);
+                assert!(
+                    (f64::from(x) - want).abs() <= tol,
+                    "silu({g}) = {x}, want {want}"
+                );
+            }
+        }
+        if detect_avx512() {
+            let x = [88.7f32, 88.72, 88.73, 89.0, 100.0];
+            let mut e = [0.0f32; 5];
+            unsafe { avx::exp_slice(&x, &mut e) };
+            assert!(e[0].is_finite() && e[1].is_finite(), "{e:?}");
+            assert!(e[2..].iter().all(|v| *v == f32::INFINITY), "{e:?}");
+        }
     }
 
     #[test]

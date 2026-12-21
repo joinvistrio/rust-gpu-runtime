@@ -366,13 +366,16 @@ fn check_pruning(dir: &Path, n: usize, start: usize, tol: f64) {
     let tokens = prompt(n, config.vocab_size, start);
     let positions: Vec<usize> = (start..start + n).collect();
     let mut worst = 0.0f64;
-    for threads in [1, 4] {
+    // Both epilogue variants: fused (residual adds in the GEMM epilogue) and
+    // unfused (`RGR_FAST_EPILOGUE=0`: compact `delta` rows, final add).
+    for (threads, fused) in [(1, true), (4, true), (1, false), (4, false)] {
         let mut fast = FastDecoder::new(config.clone(), &weights, threads).unwrap();
         let mut caches = Vec::new();
         let mut lasts = Vec::new();
         for prune in [true, false] {
-            fast.set_variant(prune, fast.uses_fused_epilogues());
+            fast.set_variant(prune, fused);
             assert_eq!(fast.prunes_last_layer(), prune);
+            assert_eq!(fast.uses_fused_epilogues(), fused);
             let mut cache = fast.new_kv_cache();
             if start > 0 {
                 // Occupy positions 0..start first (prefix in another call).
@@ -388,7 +391,7 @@ fn check_pruning(dir: &Path, n: usize, start: usize, tol: f64) {
         }
         assert!(
             caches[0].same_contents(&caches[1]),
-            "threads {threads}: pruned prefill changed the cache"
+            "threads {threads} fused {fused}: pruned prefill changed the cache"
         );
         // The all-logits path (never pruned) leaves the same cache.
         let mut c = fast.new_kv_cache();
@@ -412,7 +415,7 @@ fn check_pruning(dir: &Path, n: usize, start: usize, tol: f64) {
         assert_eq!(argmax(&lasts[0]), argmax(&lasts[1]));
         worst = worst.max(err / scale.max(1.0));
         // Decoding continues identically from either cache.
-        fast.set_variant(true, fast.uses_fused_epilogues());
+        fast.set_variant(true, fused);
         let p = start + n;
         let (mut a, mut b) = (vec![0.0; config.vocab_size], vec![0.0; config.vocab_size]);
         for step in 0..3 {
@@ -502,4 +505,102 @@ fn reset_reuses_cache() {
         assert_eq!(reused.len(), 1);
         assert!(fast.forward_with_kv_cache(&[1], &[7], &mut reused).is_err());
     }
+}
+
+/// The gang decode step (one pool job per token) and the per-op path give
+/// bit-identical logits and caches, for any thread count, for both output
+/// kinds, and when a decode call is nested inside another pool's job (the
+/// gang then runs serially on the calling thread).
+fn check_gang_decode(dir: &Path, n: usize, steps: usize) {
+    let (config, weights) = load(dir);
+    let v = config.vocab_size;
+    let tokens = prompt(n, v, 3);
+    let positions: Vec<usize> = (0..n).collect();
+    let mut reference: Option<Vec<Vec<f32>>> = None;
+    for threads in [1, 2, 3, 4] {
+        let mut fast = FastDecoder::new(config.clone(), &weights, threads).unwrap();
+        let mut runs = Vec::new();
+        for (gang, pf) in [
+            (false, 0),
+            (true, 0),
+            (true, fast.decode_prefetch_bytes().max(1)),
+        ] {
+            fast.set_decode_variant(gang, pf);
+            let mut cache = fast.new_kv_cache();
+            let mut out = vec![0.0; v];
+            fast.forward_last_into(&tokens, &positions, &mut cache, &mut out)
+                .unwrap();
+            let mut logits = vec![out.clone()];
+            let mut next = runtime_fast::ops::argmax(&out) as u32;
+            for step in 0..steps {
+                let pos = n + step;
+                if step % 2 == 0 {
+                    fast.forward_last_into(&[next], &[pos], &mut cache, &mut out)
+                        .unwrap();
+                } else {
+                    out = fast
+                        .forward_with_kv_cache(&[next], &[pos], &mut cache)
+                        .unwrap()
+                        .remove(0);
+                }
+                logits.push(out.clone());
+                next = runtime_fast::ops::argmax(&out) as u32;
+            }
+            assert_eq!(cache.len(), n + steps);
+            runs.push((logits, cache));
+        }
+        for (logits, cache) in &runs[1..] {
+            assert!(
+                logits == &runs[0].0,
+                "threads {threads}: gang decode logits differ from the per-op path"
+            );
+            assert!(cache.same_contents(&runs[0].1));
+        }
+        match &reference {
+            None => reference = Some(runs[0].0.clone()),
+            Some(r) => assert!(
+                r == &runs[0].0,
+                "threads {threads}: thread-count dependence"
+            ),
+        }
+        // Nested inside another pool's job: serial gang, same results.
+        fast.set_decode_variant(true, 0);
+        let outer = runtime_fast::Pool::new(2);
+        let nested = std::sync::Mutex::new(Vec::new());
+        outer.broadcast(|t| {
+            if t != 0 {
+                return;
+            }
+            let mut cache = fast.new_kv_cache();
+            let mut out = vec![0.0; v];
+            fast.forward_last_into(&tokens, &positions, &mut cache, &mut out)
+                .unwrap();
+            let mut logits = vec![out.clone()];
+            for step in 0..steps {
+                let next = runtime_fast::ops::argmax(&out) as u32;
+                fast.forward_last_into(&[next], &[n + step], &mut cache, &mut out)
+                    .unwrap();
+                logits.push(out.clone());
+            }
+            *nested.lock().unwrap() = logits;
+        });
+        assert!(
+            nested.into_inner().unwrap() == runs[0].0,
+            "threads {threads}: nested (serial) gang decode differs"
+        );
+    }
+}
+
+#[test]
+fn gang_decode_matches_per_op_path_fixture() {
+    check_gang_decode(&fixture_dir(), 5, 20);
+}
+
+#[test]
+fn gang_decode_matches_per_op_path_model_s() {
+    let Some(dir) = model_s_dir() else {
+        eprintln!("model s not found; skipping");
+        return;
+    };
+    check_gang_decode(&dir, 40, 24);
 }

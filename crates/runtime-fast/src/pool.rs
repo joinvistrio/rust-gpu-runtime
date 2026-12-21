@@ -17,6 +17,15 @@
 //!   the caller finishes its own share (e.g. it was descheduled by the OS),
 //!   the caller runs that share itself instead of waiting for the worker.
 //!   Returns after all calls finish.
+//! - `pool.gang(f)`: calls `f(t, &team)` exactly once for every thread index
+//!   `t in 0..team.size()`, each on its own thread, all running at the same
+//!   time, so `f` may synchronize with [`Team::barrier`]. Unlike `broadcast`
+//!   the caller never runs a missing worker's share: it waits until every
+//!   worker has joined (waking parked ones). `team.size()` is `threads()`,
+//!   or 1 when the call is serial (nested, or a 1-thread pool), so `f` must
+//!   partition its work by `team.size()`. A panic in any share poisons the
+//!   team's barrier (the other shares unwind out of their next barrier) and
+//!   is propagated to the caller.
 //!
 //! Semantics shared by all entry points:
 //! - A call made from inside a job of any pool (nested parallelism) runs
@@ -205,31 +214,10 @@ impl Pool {
         let sh = &*self.shared;
         let all: u64 = ((1u64 << self.threads) - 1) & !1;
 
-        /// # Safety
-        /// `data` must point to a live `F`.
-        unsafe fn trampoline<F: Fn(usize)>(data: *const (), tid: usize) {
-            // SAFETY: guaranteed by the caller (see `worker_main`).
-            unsafe { (*(data as *const F))(tid) }
-        }
-        let call: Call = trampoline::<F>;
         // (A worker panic during an earlier job whose caller share panicked
-        // too was never reported; do not attribute it to this job.)
-        sh.panicked.store(false, Ordering::Relaxed);
-        sh.finished.0.store(0, Ordering::Relaxed);
-        sh.job_data
-            .store(&f as *const F as *const () as *mut (), Ordering::Relaxed);
-        sh.job_call
-            .store(call as *const () as *mut (), Ordering::Relaxed);
-        let seq = (seq_of(sh.state.0.load(Ordering::Relaxed)) + 1) & (u64::MAX >> SEQ_SHIFT);
-        // Publishes the job: Release (inside SeqCst) pairs with the workers'
-        // Acquire claim CAS. SeqCst also orders it before the `sleepers`
-        // load (Dekker-style handshake with `wait_for_job`): either we see
-        // the sleeper and notify, or the sleeper sees the new sequence.
-        sh.state.0.store(seq << SEQ_SHIFT, Ordering::SeqCst);
-        if sh.sleepers.load(Ordering::SeqCst) > 0 {
-            let _g = sh.lock.lock().unwrap_or_else(|e| e.into_inner());
-            sh.cv.notify_all();
-        }
+        // too was never reported; `publish` clears the flag so it is not
+        // attributed to this job.)
+        self.publish(&f);
 
         /// Closes the job (claims every remaining share) and waits for the
         /// workers that joined. Runs on drop too, so `f` outlives every use
@@ -288,8 +276,171 @@ impl Pool {
         }
     }
 
+    /// Runs `f(t, &team)` once on every thread at the same time (see the
+    /// module docs); `f` may call [`Team::barrier`].
+    pub fn gang<F: Fn(usize, &Team) + Sync>(&self, f: F) {
+        if self.serial() {
+            let team = Team::new(1);
+            f(0, &team);
+            return;
+        }
+        let team = Team::new(self.threads);
+        let team_ref = &team;
+        let f = &f;
+        let share = move |t: usize| {
+            let r = catch_unwind(AssertUnwindSafe(|| f(t, team_ref)));
+            if let Err(e) = r {
+                team_ref.poisoned.store(true, Ordering::Release);
+                std::panic::resume_unwind(e);
+            }
+        };
+        let _dispatch = self.dispatch.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = &*self.shared;
+        let all: u64 = ((1u64 << self.threads) - 1) & !1;
+        let share_ref = &share;
+        self.publish(share_ref);
+        /// Waits for every worker to join, then for every worker to finish
+        /// (also when the caller's share panics).
+        struct Join<'a> {
+            sh: &'a Shared,
+            all: u64,
+            workers: usize,
+        }
+        impl Drop for Join<'_> {
+            fn drop(&mut self) {
+                let mut spins = 0u32;
+                while self.sh.state.0.load(Ordering::Acquire) & self.all != self.all {
+                    spins = spins.saturating_add(1);
+                    if spins < 1 << 14 {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+                let mut spins = 0u32;
+                while self.sh.finished.0.load(Ordering::Acquire) != self.workers {
+                    spins = spins.saturating_add(1);
+                    if spins < 1 << 14 {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+        }
+        let join = Join {
+            sh,
+            all,
+            workers: self.threads - 1,
+        };
+        {
+            let _in = InJobGuard::enter();
+            share(0);
+        }
+        drop(join);
+        if sh.panicked.swap(false, Ordering::Relaxed) {
+            panic!("a runtime-fast pool worker panicked");
+        }
+    }
+
+    /// Publishes `f` as the current job (the caller holds `dispatch`) and
+    /// wakes parked workers.
+    fn publish<F: Fn(usize) + Sync>(&self, f: &F) {
+        let sh = &*self.shared;
+        /// # Safety
+        /// `data` must point to a live `F`.
+        unsafe fn trampoline<F: Fn(usize)>(data: *const (), tid: usize) {
+            // SAFETY: guaranteed by the caller (see `worker_main`).
+            unsafe { (*(data as *const F))(tid) }
+        }
+        let call: Call = trampoline::<F>;
+        sh.panicked.store(false, Ordering::Relaxed);
+        sh.finished.0.store(0, Ordering::Relaxed);
+        sh.job_data
+            .store(f as *const F as *const () as *mut (), Ordering::Relaxed);
+        sh.job_call
+            .store(call as *const () as *mut (), Ordering::Relaxed);
+        let seq = (seq_of(sh.state.0.load(Ordering::Relaxed)) + 1) & (u64::MAX >> SEQ_SHIFT);
+        // See `broadcast` for the ordering argument.
+        sh.state.0.store(seq << SEQ_SHIFT, Ordering::SeqCst);
+        if sh.sleepers.load(Ordering::SeqCst) > 0 {
+            let _g = sh.lock.lock().unwrap_or_else(|e| e.into_inner());
+            sh.cv.notify_all();
+        }
+    }
+
     fn serial(&self) -> bool {
         self.threads == 1 || IN_JOB.with(|c| c.get())
+    }
+}
+
+/// The threads of one [`Pool::gang`] call: its size and a reusable barrier.
+pub struct Team {
+    size: usize,
+    /// Threads arrived at the current barrier.
+    count: Padded<AtomicUsize>,
+    /// Barrier generation (bumped by the last thread to arrive).
+    generation: Padded<AtomicUsize>,
+    poisoned: AtomicBool,
+}
+
+impl Team {
+    fn new(size: usize) -> Self {
+        Self {
+            size,
+            count: Padded(AtomicUsize::new(0)),
+            generation: Padded(AtomicUsize::new(0)),
+            poisoned: AtomicBool::new(false),
+        }
+    }
+
+    /// Number of threads in the team (shares are `0..size()`).
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Waits until every thread of the team has called `barrier` (the n-th
+    /// call of each thread pairs with the n-th call of the others). Writes
+    /// made by any thread before its call are visible to every thread after
+    /// the call returns. Panics if another share of the team panicked.
+    pub fn barrier(&self) {
+        self.barrier_while(|| false);
+    }
+
+    /// [`Team::barrier`] that calls `work()` repeatedly while it waits, until
+    /// `work` returns false or the barrier opens (e.g. to prefetch data for
+    /// after the barrier). `work` must not wait for other threads.
+    pub fn barrier_while(&self, mut work: impl FnMut() -> bool) {
+        if self.size == 1 {
+            return;
+        }
+        let gen = self.generation.0.load(Ordering::Acquire);
+        if self.count.0.fetch_add(1, Ordering::AcqRel) + 1 == self.size {
+            self.count.0.store(0, Ordering::Relaxed);
+            // Release publishes every arrival's writes (acquired through the
+            // `count` RMW chain) to the waiters.
+            self.generation
+                .0
+                .store(gen.wrapping_add(1), Ordering::Release);
+            return;
+        }
+        let mut more = true;
+        let mut spins = 0u32;
+        while self.generation.0.load(Ordering::Acquire) == gen {
+            if more {
+                more = work();
+                continue;
+            }
+            spins = spins.wrapping_add(1);
+            if spins & 1023 == 0 && self.poisoned.load(Ordering::Acquire) {
+                panic!("another share of this gang panicked");
+            }
+            if spins < 1 << 15 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
     }
 }
 
@@ -342,7 +493,44 @@ fn wait_for_job(sh: &Shared, seen: u64) -> u64 {
     s
 }
 
+/// `RGR_POOL_PIN=1`: pin worker `t` to the `t`-th CPU of the process's
+/// affinity mask (the calling thread, which is thread 0, is not pinned, so
+/// the scheduler leaves it the remaining CPU). Off by default.
+fn pin_workers() -> bool {
+    std::env::var_os("RGR_POOL_PIN").is_some_and(|v| v == "1")
+}
+
+#[cfg(target_os = "linux")]
+fn pin_current_thread(index: usize) {
+    extern "C" {
+        fn sched_getaffinity(pid: i32, size: usize, mask: *mut u64) -> i32;
+        fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32;
+    }
+    let mut mask = [0u64; 16];
+    // SAFETY: `mask` is a valid 1024-bit CPU set; pid 0 = calling thread.
+    if unsafe { sched_getaffinity(0, std::mem::size_of_val(&mask), mask.as_mut_ptr()) } != 0 {
+        return;
+    }
+    let cpus: Vec<usize> = (0..1024)
+        .filter(|&c| mask[c / 64] >> (c % 64) & 1 == 1)
+        .collect();
+    if cpus.len() < 2 {
+        return;
+    }
+    let cpu = cpus[index % cpus.len()];
+    let mut one = [0u64; 16];
+    one[cpu / 64] = 1 << (cpu % 64);
+    // SAFETY: as above; failure leaves the thread unpinned.
+    unsafe { sched_setaffinity(0, std::mem::size_of_val(&one), one.as_ptr()) };
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin_current_thread(_index: usize) {}
+
 fn worker_main(sh: &Shared, tid: usize) {
+    if pin_workers() {
+        pin_current_thread(tid);
+    }
     let _in = InJobGuard::enter();
     let bit = 1u64 << tid;
     let mut seen = 0u64;
