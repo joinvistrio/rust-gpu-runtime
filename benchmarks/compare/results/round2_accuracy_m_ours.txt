@@ -1,0 +1,7 @@
+model /home/claude/bench-models/m sha256 4d1107c40255854a  vocab 16384
+oracle last-token logits: std 1.0167  argmax 13296  runner-up 6721  top-2 gap 9.1603e-02  (cached)
+tier f32: tolerance max|err| <= 5e-05 * std = 5.084e-05; argmax guaranteed when gap > 2*tol = 1.017e-04
+oracle greedy[32]: [13296, 8348, 2905, 12981, 4972, 11476, 11690, 1819, 7372, 13643, 5166, 12254, 13256, 9218, 11862, 9598, 10403, 14192, 1075, 6857, 10119, 514, 14126, 175, 11553, 14194, 3938, 384, 8554, 6513, 10562, 815]
+oracle greedy top-2 gaps: min 1.264e-02 at step 10, median 1.775e-01; steps with gap <= 2*tol: none
+ours                 max|err|=6.918e-06  rms=1.537e-06  err/std=6.804e-06  argmax=13296  tol=5.084e-05  PASS
+ours                 greedy: 32 tokens match the oracle  PASS

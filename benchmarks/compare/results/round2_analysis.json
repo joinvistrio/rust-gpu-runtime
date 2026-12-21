@@ -1,0 +1,662 @@
+{
+ "configs": {
+  "runtime-fast": {
+   "tier": "f32",
+   "prefill": 2784.42,
+   "prefill_min": 2495.605,
+   "prefill_max": 2948.917,
+   "prefill_cv": 0.059408077988864945,
+   "decode": 106.744,
+   "decode_min": 92.045,
+   "decode_max": 116.677,
+   "decode_cv": 0.08038856200911791,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    0.88720703125,
+    4.0576171875,
+    3.98486328125,
+    3.9912109375,
+    4.00537109375,
+    3.95703125,
+    3.99951171875
+   ]
+  },
+  "runtime-fast prune=0": {
+   "tier": "f32",
+   "prefill": 2591.754,
+   "prefill_min": 2213.068,
+   "prefill_max": 2931.415,
+   "prefill_cv": 0.08756750214177313,
+   "decode": 104.507,
+   "decode_min": 94.471,
+   "decode_max": 113.173,
+   "decode_cv": 0.06759260638864921,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    0.9765625,
+    3.734375,
+    3.98779296875,
+    3.9931640625,
+    3.78369140625,
+    3.96435546875,
+    4.0
+   ]
+  },
+  "llama.cpp-mkl kv=f16 fa=on": {
+   "tier": "f16kv",
+   "prefill": 1918.969,
+   "prefill_min": 1647.19,
+   "prefill_max": 2203.909,
+   "prefill_cv": 0.07998147471128267,
+   "decode": 85.176,
+   "decode_min": 74.409,
+   "decode_max": 91.326,
+   "decode_cv": 0.07360824771887005,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    1.220703125,
+    3.77587890625,
+    3.82763671875,
+    4.07470703125,
+    3.59619140625,
+    3.97021484375,
+    3.779296875
+   ]
+  },
+  "llama.cpp-mkl kv=f16 fa=on bind": {
+   "tier": "f16kv",
+   "prefill": 1910.778,
+   "prefill_min": 1386.98,
+   "prefill_max": 2128.441,
+   "prefill_cv": 0.11795960397122322,
+   "decode": 84.331,
+   "decode_min": 77.392,
+   "decode_max": 87.088,
+   "decode_cv": 0.03577583634541375,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    1.6484375,
+    3.810546875,
+    3.8544921875,
+    3.9892578125,
+    3.68603515625,
+    3.97509765625,
+    3.81396484375
+   ]
+  },
+  "llama.cpp-mkl kv=f16 fa=on active bind": {
+   "tier": "f16kv",
+   "prefill": 1729.828,
+   "prefill_min": 1317.365,
+   "prefill_max": 2165.644,
+   "prefill_cv": 0.1660416420252648,
+   "decode": 80.261,
+   "decode_min": 66.605,
+   "decode_max": 90.064,
+   "decode_cv": 0.08947090832193713,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    2.01025390625,
+    3.826171875,
+    3.876953125,
+    3.77001953125,
+    4.0625,
+    3.9794921875,
+    3.84326171875
+   ]
+  },
+  "llama.cpp-mkl kv=f16 fa=on active": {
+   "tier": "f16kv",
+   "prefill": 1687.573,
+   "prefill_min": 1277.469,
+   "prefill_max": 2059.023,
+   "prefill_cv": 0.14770413590969234,
+   "decode": 76.718,
+   "decode_min": 73.035,
+   "decode_max": 88.202,
+   "decode_cv": 0.0782733995776826,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    2.31689453125,
+    3.853515625,
+    3.896484375,
+    3.8212890625,
+    4.05224609375,
+    3.71142578125,
+    3.86767578125
+   ]
+  },
+  "llama.cpp-mkl kv=f16 fa=on nommap": {
+   "tier": "f16kv",
+   "prefill": 1792.082,
+   "prefill_min": 1542.766,
+   "prefill_max": 2013.888,
+   "prefill_cv": 0.08157598023402489,
+   "decode": 79.362,
+   "decode_min": 73.956,
+   "decode_max": 85.247,
+   "decode_cv": 0.042678020260355484,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    2.6904296875,
+    3.876953125,
+    3.91259765625,
+    3.84912109375,
+    4.0439453125,
+    3.77587890625,
+    3.9833984375
+   ]
+  },
+  "llama.cpp kv=f16 fa=on": {
+   "tier": "f16kv",
+   "prefill": 1811.008,
+   "prefill_min": 1589.001,
+   "prefill_max": 1839.133,
+   "prefill_cv": 0.04654216894267027,
+   "decode": 84.153,
+   "decode_min": 70.858,
+   "decode_max": 91.072,
+   "decode_cv": 0.07759711970888748,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    2.89208984375,
+    3.896484375,
+    3.9267578125,
+    3.9462890625,
+    4.03662109375,
+    3.810546875,
+    3.986328125
+   ]
+  },
+  "llama.cpp kv=f16 fa=on bind": {
+   "tier": "f16kv",
+   "prefill": 1848.784,
+   "prefill_min": 1337.003,
+   "prefill_max": 1894.633,
+   "prefill_cv": 0.10338112702817222,
+   "decode": 85.423,
+   "decode_min": 67.441,
+   "decode_max": 87.854,
+   "decode_cv": 0.08703049744252399,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.06298828125,
+    3.91259765625,
+    3.9384765625,
+    3.955078125,
+    4.0302734375,
+    3.84033203125,
+    3.9892578125
+   ]
+  },
+  "llama.cpp kv=f16 fa=off": {
+   "tier": "f16kv",
+   "prefill": 1544.167,
+   "prefill_min": 1471.223,
+   "prefill_max": 1622.004,
+   "prefill_cv": 0.03261935833034712,
+   "decode": 80.622,
+   "decode_min": 76.546,
+   "decode_max": 87.089,
+   "decode_cv": 0.04451887274025162,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.20751953125,
+    3.9267578125,
+    3.94873046875,
+    3.96240234375,
+    4.025390625,
+    3.86572265625,
+    3.9912109375
+   ]
+  },
+  "llama.cpp kv=f32 fa=off": {
+   "tier": "f32",
+   "prefill": 1664.127,
+   "prefill_min": 1517.448,
+   "prefill_max": 1727.942,
+   "prefill_cv": 0.048206521307105406,
+   "decode": 85.917,
+   "decode_min": 76.646,
+   "decode_max": 97.083,
+   "decode_cv": 0.08017250955498631,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.27099609375,
+    3.9384765625,
+    3.95703125,
+    3.9716796875,
+    4.02099609375,
+    3.88720703125,
+    3.9931640625
+   ]
+  },
+  "llama.cpp kv=f32 fa=off bind": {
+   "tier": "f32",
+   "prefill": 1575.811,
+   "prefill_min": 1484.303,
+   "prefill_max": 1668.056,
+   "prefill_cv": 0.03953924991167574,
+   "decode": 85.433,
+   "decode_min": 76.986,
+   "decode_max": 92.808,
+   "decode_cv": 0.06673489295937009,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.38330078125,
+    3.94873046875,
+    3.96435546875,
+    3.9765625,
+    4.01708984375,
+    3.90478515625,
+    3.994140625
+   ]
+  },
+  "llama.cpp-mkl kv=f32 fa=off": {
+   "tier": "f32",
+   "prefill": 1598.714,
+   "prefill_min": 1353.539,
+   "prefill_max": 1956.13,
+   "prefill_cv": 0.10110315568445963,
+   "decode": 84.98,
+   "decode_min": 77.697,
+   "decode_max": 97.687,
+   "decode_cv": 0.07404716265506689,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.478515625,
+    3.95703125,
+    3.97021484375,
+    3.98046875,
+    4.01416015625,
+    3.919921875,
+    3.9951171875
+   ]
+  },
+  "llama.cpp-mkl kv=f32 fa=off bind": {
+   "tier": "f32",
+   "prefill": 1717.218,
+   "prefill_min": 1177.552,
+   "prefill_max": 1871.843,
+   "prefill_cv": 0.1456492804786363,
+   "decode": 83.767,
+   "decode_min": 70.76,
+   "decode_max": 97.601,
+   "decode_cv": 0.10308990649910946,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.55908203125,
+    3.9609375,
+    3.97509765625,
+    3.98388671875,
+    4.01123046875,
+    3.9267578125,
+    3.99609375
+   ]
+  },
+  "llama.cpp-mkl kv=f32 fa=off active": {
+   "tier": "f32",
+   "prefill": 1670.334,
+   "prefill_min": 1149.771,
+   "prefill_max": 1831.196,
+   "prefill_cv": 0.12690222798146375,
+   "decode": 82.875,
+   "decode_min": 77.897,
+   "decode_max": 92.824,
+   "decode_cv": 0.06481149113151403,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.62744140625,
+    3.96728515625,
+    3.9775390625,
+    3.98681640625,
+    4.00927734375,
+    3.9384765625,
+    3.9970703125
+   ]
+  },
+  "llama.cpp-mkl kv=f32 fa=off nommap": {
+   "tier": "f32",
+   "prefill": 1791.987,
+   "prefill_min": 1238.106,
+   "prefill_max": 1919.136,
+   "prefill_cv": 0.12277463725358329,
+   "decode": 84.12,
+   "decode_min": 71.239,
+   "decode_max": 94.548,
+   "decode_cv": 0.0842391428648537,
+   "runs": 7,
+   "generated_consistent": true,
+   "load_before": [
+    3.685546875,
+    3.97265625,
+    3.9814453125,
+    3.9892578125,
+    4.00732421875,
+    3.94873046875,
+    3.998046875
+   ]
+  }
+ },
+ "paired": {
+  "runtime-fast vs best all": {
+   "prefill": {
+    "ratios": [
+     1.2666496129153744,
+     1.338039365509193,
+     1.4008832681904237,
+     1.2889610357221593,
+     1.267977849914073,
+     1.5171031944757836,
+     1.4778216882202897
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f16 fa=on",
+     "llama.cpp-mkl kv=f16 fa=on",
+     "llama.cpp-mkl kv=f16 fa=on active bind",
+     "llama.cpp-mkl kv=f16 fa=on bind",
+     "llama.cpp-mkl kv=f16 fa=on active bind",
+     "llama.cpp-mkl kv=f16 fa=on",
+     "llama.cpp-mkl kv=f16 fa=on"
+    ],
+    "median": 1.338039365509193,
+    "min": 1.2666496129153744,
+    "max": 1.5171031944757836,
+    "rounds_ahead": 7,
+    "rounds": 7
+   },
+   "decode": {
+    "ratios": [
+     1.1886554977365995,
+     1.0927144860626286,
+     1.2529477459676555,
+     1.1595339990489777,
+     1.032658693652254,
+     0.9935758854929766,
+     1.119794402727563
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp kv=f32 fa=off"
+    ],
+    "median": 1.119794402727563,
+    "min": 0.9935758854929766,
+    "max": 1.2529477459676555,
+    "rounds_ahead": 6,
+    "rounds": 7
+   }
+  },
+  "runtime-fast vs best f32": {
+   "prefill": {
+    "ratios": [
+     1.3583238808927167,
+     1.5075260846671743,
+     1.4878961157520885,
+     1.4722441877953958,
+     1.5761765778693575,
+     1.6246066517223616,
+     1.6114082532862792
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off active",
+     "llama.cpp kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp kv=f32 fa=off"
+    ],
+    "median": 1.5075260846671743,
+    "min": 1.3583238808927167,
+    "max": 1.6246066517223616,
+    "rounds_ahead": 7,
+    "rounds": 7
+   },
+   "decode": {
+    "ratios": [
+     1.1886554977365995,
+     1.0927144860626286,
+     1.2529477459676555,
+     1.1595339990489777,
+     1.032658693652254,
+     0.9935758854929766,
+     1.119794402727563
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp kv=f32 fa=off"
+    ],
+    "median": 1.119794402727563,
+    "min": 0.9935758854929766,
+    "max": 1.2529477459676555,
+    "rounds_ahead": 6,
+    "rounds": 7
+   }
+  },
+  "runtime-fast vs fixed all prefill": {
+   "config": "llama.cpp-mkl kv=f16 fa=on",
+   "ratios": [
+    1.2666496129153744,
+    1.338039365509193,
+    1.410101362262187,
+    1.353791517733424,
+    1.592383392322683,
+    1.5171031944757836,
+    1.4778216882202897
+   ]
+  },
+  "runtime-fast vs fixed all decode": {
+   "config": "llama.cpp kv=f32 fa=off",
+   "ratios": [
+    1.4090396188565697,
+    1.1899315541881257,
+    1.4467797534905638,
+    1.2726039193173813,
+    1.0713246505348184,
+    1.0491955813777358,
+    1.119794402727563
+   ]
+  },
+  "runtime-fast vs fixed f32 prefill": {
+   "config": "llama.cpp-mkl kv=f32 fa=off nommap",
+   "ratios": [
+    1.3583238808927167,
+    1.61293369665929,
+    1.4878961157520885,
+    1.535262410268871,
+    1.5886316835041308,
+    1.6246066517223616,
+    2.2489350669490333
+   ]
+  },
+  "runtime-fast vs fixed f32 decode": {
+   "config": "llama.cpp kv=f32 fa=off",
+   "ratios": [
+    1.4090396188565697,
+    1.1899315541881257,
+    1.4467797534905638,
+    1.2726039193173813,
+    1.0713246505348184,
+    1.0491955813777358,
+    1.119794402727563
+   ]
+  },
+  "runtime-fast prune=0 vs best all": {
+   "prefill": {
+    "ratios": [
+     1.2635144634590387,
+     1.0041557977212308,
+     1.271502924685246,
+     1.4621530060423111,
+     1.1313149136016127,
+     1.3926108238330062,
+     1.4487346468252327
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f16 fa=on",
+     "llama.cpp-mkl kv=f16 fa=on",
+     "llama.cpp-mkl kv=f16 fa=on active bind",
+     "llama.cpp-mkl kv=f16 fa=on bind",
+     "llama.cpp-mkl kv=f16 fa=on active bind",
+     "llama.cpp-mkl kv=f16 fa=on",
+     "llama.cpp-mkl kv=f16 fa=on"
+    ],
+    "median": 1.271502924685246,
+    "min": 1.0041557977212308,
+    "max": 1.4621530060423111,
+    "rounds_ahead": 7,
+    "rounds": 7
+   },
+   "decode": {
+    "ratios": [
+     1.011306426365444,
+     1.0734079253124778,
+     1.1949270848993794,
+     1.345375653827865,
+     1.0598761415397042,
+     0.9952254587555456,
+     1.076470648826262
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp kv=f32 fa=off"
+    ],
+    "median": 1.0734079253124778,
+    "min": 0.9952254587555456,
+    "max": 1.345375653827865,
+    "rounds_ahead": 6,
+    "rounds": 7
+   }
+  },
+  "runtime-fast prune=0 vs best f32": {
+   "prefill": {
+    "ratios": [
+     1.3549618237513525,
+     1.1313501658887701,
+     1.350479590815867,
+     1.6700631013313036,
+     1.4062959137133164,
+     1.4912926265648132,
+     1.5796919109553444
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off active",
+     "llama.cpp kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp kv=f32 fa=off"
+    ],
+    "median": 1.4062959137133164,
+    "min": 1.1313501658887701,
+    "max": 1.6700631013313036,
+    "rounds_ahead": 7,
+    "rounds": 7
+   },
+   "decode": {
+    "ratios": [
+     1.011306426365444,
+     1.0734079253124778,
+     1.1949270848993794,
+     1.345375653827865,
+     1.0598761415397042,
+     0.9952254587555456,
+     1.076470648826262
+    ],
+    "best_in_round": [
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp-mkl kv=f32 fa=off",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off nommap",
+     "llama.cpp kv=f32 fa=off bind",
+     "llama.cpp-mkl kv=f32 fa=off bind",
+     "llama.cpp kv=f32 fa=off"
+    ],
+    "median": 1.0734079253124778,
+    "min": 0.9952254587555456,
+    "max": 1.345375653827865,
+    "rounds_ahead": 6,
+    "rounds": 7
+   }
+  },
+  "runtime-fast prune=0 vs fixed all prefill": {
+   "config": "llama.cpp-mkl kv=f16 fa=on",
+   "ratios": [
+    1.2635144634590387,
+    1.0041557977212308,
+    1.279869670036849,
+    1.5356944720206323,
+    1.4207559540793715,
+    1.3926108238330062,
+    1.4487346468252327
+   ]
+  },
+  "runtime-fast prune=0 vs fixed all decode": {
+   "config": "llama.cpp kv=f32 fa=off",
+   "ratios": [
+    1.198808926780341,
+    1.1689073194658106,
+    1.3797832502541973,
+    1.47656759648253,
+    1.0995612044182177,
+    1.0509374966189533,
+    1.076470648826262
+   ]
+  },
+  "runtime-fast prune=0 vs fixed f32 prefill": {
+   "config": "llama.cpp-mkl kv=f32 fa=off nommap",
+   "ratios": [
+    1.3549618237513525,
+    1.210455211251582,
+    1.350479590815867,
+    1.7415488025056691,
+    1.4174086052765464,
+    1.4912926265648132,
+    2.204670682477914
+   ]
+  },
+  "runtime-fast prune=0 vs fixed f32 decode": {
+   "config": "llama.cpp kv=f32 fa=off",
+   "ratios": [
+    1.198808926780341,
+    1.1689073194658106,
+    1.3797832502541973,
+    1.47656759648253,
+    1.0995612044182177,
+    1.0509374966189533,
+    1.076470648826262
+   ]
+  }
+ }
+}

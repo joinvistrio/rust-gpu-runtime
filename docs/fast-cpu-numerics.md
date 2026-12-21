@@ -355,3 +355,86 @@ scale, cur, ggml = np.power(f32(10000), f32(-2) / f32(d), dtype=f32), pos.astype
 for _ in range(d // 2): ggml.append(cur); cur = (cur * scale).astype(f32)
 print(abs(candle - exact).max(), abs(np.stack(ggml, 1) - exact).max())
 ```
+
+## Round 2 review (commit fe496e7, `crates/runtime-fast`)
+
+Code-reading review of `git diff 478da83 fe496e7 -- crates/runtime-fast` (no builds or runs:
+an evaluator was timing on the machine). Line numbers refer to fe496e7.
+
+**Verdict: no bug found; nothing threatens the `f32` gate or correctness.** Every new kernel
+keeps F32 storage and F32 accumulation, the vector `exp` and RoPE tables are unchanged from
+round 1, softmax is max-subtracted and masked by bounds and lane masks, and attention never
+reads a cache slot that was not written by a committed call or by the current call.
+
+### What was checked and holds
+
+- **12×32 GEMM with K slices** (`gemm.rs` `prefill_avx512`, `pk_avx512`): accumulators start
+  at zero for every slice; the slice's partial sums are added to the F32 values already in
+  `out` with one `add_ps` per slice (`gemm.rs:1367`), i.e. an exact F32 reload and one extra
+  rounding per slice. For `k = 2816` (3 slices of 944/944/928) this replaces one 2816-long
+  FMA chain (≈ 15.8u relative, section 2) by three ~940-long chains plus two adds (≈ 9u):
+  slightly *more* accurate. Slices are `k`-only (`kc_slice`), never thread-dependent. Packed
+  activations are exact copies (zero-padded last group, `MODE_PACK`), so packed, unpacked and
+  private-copy modes give bit-identical results. Per-row arithmetic does not depend on the
+  12-row block, row segment, rotation or work stealing: thread-count determinism holds.
+- **`matmul_t_acc`**: the residual is added once per slice (`x + P₁ + P₂ + P₃` for the down
+  projection on m, once for `k ≤ 1024` and in the decode path). The two extra roundings at
+  |x| ≈ 2 add ≈ 1.2u absolute per layer in quadrature to the ≈ 14u budget of section 3
+  (< 1 % of the error). Accumulators are not seeded with `x`, so the FMA chain does not round
+  at the residual's magnitude.
+- **`matmul_t_swiglu`**: gate and up tiles are complete F32 products (summed over slices in a
+  per-thread tile) before `silu_mul`; the epilogue is `g / (1 + exp(−g)) · u` with a true
+  division. Panel pairing (`up = gate panel + i/32`) is correct when `i % 32 == 0`; other `i`
+  and AVX2/scalar prefill fall back to the unfused product + `silu_mul`. `g = NaN` → NaN;
+  `g → +∞` → `g·u`; large negative `g`: see note N1.
+- **Vector `exp`** (unchanged): Cephes/Cody–Waite, ~1 ulp, NaN propagates, `exp(88.72)` stays
+  finite (n = 128 is handled by `scalef`), the lower clamp gives 0 or the smallest subnormal.
+- **RoPE** (`ops.rs` `avx::rope`, `avx::rope_store_keys`): tables from F64 angles
+  (`decoder.rs` `new`, `θ^(−2j/d)` with `j` the even index, as the oracle), transposed copy
+  holds the same F32 values; both kernels compute `a·c − fl(b·s)` / `b·c + fl(a·s)`, so decode
+  keys (`rope_into` + `store_keys`) and prefill keys (`rope_store_keys`) are bit-identical.
+  The pair swap (`permute 0b1011_0001`) and even-length tails are correct.
+- **Blocked-key attention** (`ops.rs` `avx::attention_block`): 32-key steps and the ≤ 16-key
+  tail both start at multiples of `KB`; full loads only cover keys `< ctx`, the partial block
+  uses masked loads, so slots past `ctx` (stale after `reset()` or a failed call) are never
+  used. Each query's softmax max and sum run over exactly its own `ctx0 + j` scores (masked
+  max, masked `exp`, lanes zeroed before the sum); positions after a query's prefix are set
+  to 0 by assignment (not by arithmetic masking). The per-query FMA chains do not depend on
+  `NQ`/`DV`, so a query's result does not depend on how many queries share the block.
+- **Slots read**: `ctx = slot0 + lo + nq ≤ cache.len + (tokens written so far in this call)`;
+  in each head task the chunk's K and V are stored before its attention, earlier chunks of
+  the same call are staged in slots `cache.len..slot0`. Bounds: `n ≤ max_seq − len`,
+  positions `< max_seq`, score stride `= max_seq ≥ ctx`, `pos0 + rows ≤ tstride` asserted.
+- **Last-layer pruning**: cache contents are bit-identical (the qkv GEMM still runs on all
+  `m` rows, RoPE/stores unchanged). The last token's attention output is bit-identical
+  (blocks aligned to the chunk start, per-query arithmetic independent of `NQ`). The *only*
+  differences for the last token are the last layer's o, gate/up and down products (m = 1
+  GEMV with 8 partial accumulators vs the 12×32 tile, or the `m ≤ 8` streaming tile) and the
+  per-slice residual adds; final norm and lm_head are the m = 1 path in both variants. The
+  reported ≈ 5e-7 relative logit difference is the expected size of re-rounding one
+  layer's FFN/attention branch (≈ 10u relative on a branch of rms 0.6 against a residual of
+  rms 2, ×√(2 ln V) for the vocabulary maximum) and is 100× below the gate: benign. With
+  chunked prefill only the final chunk is pruned; a final chunk of one token runs unpruned.
+- **Finiteness**: under pruning the last layer's K/V for all `m` tokens are checked directly
+  (`decoder.rs:811`), the other rows are checked at the last layer's input, the last row and
+  the logits at the end; unpruned paths rely on propagation through each token's own
+  attention term (V always propagates, also through `0·inf = NaN`; K: see N2).
+
+### Findings
+
+| severity | where | finding | suggested fix |
+|---|---|---|---|
+| risk (soundness, formal) | `decoder.rs:805` | `ks` is a `&[f32]` spanning rows `0..m` of the qkv scratch, i.e. it also covers other heads' q columns that their tasks rotate in place through `&mut` slices at the same time. No byte is both read and written, so there is no data race on real hardware and no plausible miscompile, but under Rust's aliasing model a shared reference to concurrently mutated memory is UB (Miri would flag it). | Give `rope_store_keys` a raw-pointer (or strided-view) source, or copy the head's k columns first; keep the slice API for tests. |
+| note (N1) | `ops.rs:493`, `ops.rs:720` | The `exp` upper clamp (88.72) makes `exp(−g)` saturate at 3.4e38 instead of overflowing, so SiLU for `g < −88.7` returns `g / 3.4e38` (absolute error ≤ |g|·3e-39, negligible below |g| ≈ 1e30) and `silu(−∞) = −∞·u` instead of 0/NaN. Section 6 rule 5 ("let overflow produce ±0") is not literally met; harmless at any realistic scale, and a −∞ gate is already non-finite and caught downstream. | If exactness matters, raise the upper clamp to ≥ 89 (so `n = 128` and `scalef` returns +inf; softmax arguments are ≤ 0 and unaffected) or blend `g < −88 → 0` in `silu_mul`. |
+| note (N2) | `ops.rs:825`, `decoder.rs:596` | Propagation-based checking has one hole: a key with an infinite component whose own query's score is −∞ gets weight 0 in its own row and its token's output stays finite, so it can be committed unchecked (later queries with a positive score would then fail every call). Requires the k projection to overflow from finite RMSNorm output and finite weights: not reachable with sane weights. Same in round 1. | If the contract must be literal, check K/V finiteness directly in every path (the pruned path already does it per head; cost is one pass over the new K/V). |
+| note | `ops.rs:31`, `ops.rs:640` | Pre-existing: `Σx²` in F32 overflows for |x| ≳ 1.8e19, giving `inv = 0` and an all-zero, *finite* RMSNorm output that no check catches (the oracle in F64 would not overflow). Unreachable on these models. | Accumulate `Σx²` in F64, or on `inf` rescale by `max|x|` and recompute. |
+| note | `gemm.rs` `matmul_impl` | Summation order depends on `m`: m = 1 (GEMV, 8 partial sums), 2..8 (streaming tile, one chain over all of `k`), > 8 (12×32 tile, `k` slices). Chunk boundaries (e.g. a 4-token final chunk) and pruning therefore change the last bits of affected rows. Thread count does not. This is within F32 noise and consistent with the "fixed order per shape" rule of section 6. | Document "deterministic for a given call shape", not "independent of chunking". |
+| note (test gap) | `tests/decoder.rs` `check_pruning` | Pruning is tested only with the default epilogue setting; pruning with `RGR_FAST_EPILOGUE=0` (compact `delta` rows, final `add_assign` at `r0`) is correct by reading but untested. | Loop `check_pruning` over `fused ∈ {true, false}`. |
+| note (perf, not numerics) | `decoder.rs:204`, `decoder.rs:208` | std's `alloc_zeroed` with 2 MiB alignment zero-fills (touches) the memory before `madvise(MADV_HUGEPAGE)`, so the KV cache is first faulted as 4 KiB pages unless THP is in `always` mode (gemm's `AlignedVec` advises before zeroing). | `alloc` + `madvise` + `write_bytes`, as in `AlignedVec::zeroed`. |
+| note | `gemm.rs:180` vs `decoder.rs:249` | `RGR_NO_THP` means "== 1" in gemm and "!= 0" in decoder. | Use one parse. |
+
+Accuracy gate impact: none expected. The changes either leave per-element arithmetic
+identical to round 1 (RoPE, `exp`, softmax, attention per query) or re-order F32 sums in
+ways that are at most a few u per layer (K slicing makes the dominant chains shorter), so
+the error stays in the 1e-6 band of section 3, ≥ 10× below τ = 5e-5 σ, and the protocol's
+greedy tokens must still match the oracle exactly.

@@ -23,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # OpenMP thread pinning (a standard llama.cpp/libgomp tuning knob).
 BIND = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
+ACTIVE = {"OMP_WAIT_POLICY": "ACTIVE"}
+# Intel OpenMP runtime for both ggml's threadpool and MKL (libiomp5 provides the GOMP_* entry
+# points), in place of libgomp; round-2 screening variant.
+IOMP = {"LD_PRELOAD": "/home/claude/competitors/mkl/root/intel_openmp-2024.2.3.data/data/lib/libiomp5.so"}
 
 
 def tier(name):
@@ -45,12 +49,33 @@ def engines(a):
         "llama.cpp-mkl kv=f32 fa=off bind": ([a.llama_mkl, a.gguf, "--kv", "f32", "--fa", "off"], BIND),
         "llama.cpp-mkl kv=f16 fa=on": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on"], {}),
         "llama.cpp-mkl kv=f16 fa=on bind": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on"], BIND),
+        # Round-2 additions (screening / fairness A/B).
+        "runtime-fast prune=0": ([a.ours, "--model", a.model, "--threads", "4", "--warmup", "1", "--reps", "5"],
+                                 {"RGR_FAST_PRUNE": "0"}),
+        # Fresh, never-used KV cache for the single timed rep (no reuse across reps): fairness A/B.
+        "runtime-fast fresh-cache reps=1": ([a.ours, "--model", a.model, "--threads", "4", "--warmup", "1",
+                                             "--reps", "1"], {}),
+        "llama.cpp kv=f16 fa=on active bind": ([a.llama, a.gguf, "--kv", "f16", "--fa", "on"], {**ACTIVE, **BIND}),
+        "llama.cpp-mkl kv=f16 fa=on active": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on"], ACTIVE),
+        "llama.cpp-mkl kv=f16 fa=on active bind": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on"],
+                                                   {**ACTIVE, **BIND}),
+        "llama.cpp-mkl kv=f16 fa=on nommap": ([a.llama_mkl_knobs, a.gguf, "--kv", "f16", "--fa", "on",
+                                               "--load-mode", "none"], {}),
+        "llama.cpp-mkl kv=f16 fa=on mkl-nodynamic": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on"],
+                                                     {"MKL_DYNAMIC": "FALSE", "MKL_NUM_THREADS": "4"}),
+        "llama.cpp-mkl kv=f16 fa=on iomp": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on"], IOMP),
+        "llama.cpp-mkl kv=f32 fa=off active": ([a.llama_mkl, a.gguf, "--kv", "f32", "--fa", "off"], ACTIVE),
         "candle mkl": ([a.candle_mkl, a.model], {}),
         "candle mkl KMP_BLOCKTIME=0": ([a.candle_mkl, a.model], {"KMP_BLOCKTIME": "0"}),
         "candle mkl no-pretranspose": ([a.candle_mkl, a.model, "--no-pretranspose"], {}),
         "candle default": ([a.candle_default, a.model], {}),
     }
-    if a.only:
+    if a.exact:
+        missing = [k for k in a.exact if k not in e]
+        if missing:
+            raise SystemExit(f"unknown configurations: {missing}")
+        e = {k: e[k] for k in a.exact}
+    elif a.only:
         e = {k: v for k, v in e.items() if any(s in k for s in a.only)}
     return e
 
@@ -68,7 +93,8 @@ def main():
                    help="bench.cpp plus --load-mode (see llamacpp/README.md, MKL section)")
     p.add_argument("--candle-default", default="/home/claude/competitors/candle-bench-default")
     p.add_argument("--candle-mkl", default="/home/claude/competitors/candle-bench-mkl")
-    p.add_argument("--only", nargs="*")
+    p.add_argument("--only", nargs="*", help="keep configurations whose name contains any of these")
+    p.add_argument("--exact", nargs="*", help="exactly these configurations, in this order")
     a = p.parse_args()
     runs = {name: [] for name in engines(a)}
     for r in range(a.rounds):
@@ -85,6 +111,9 @@ def main():
                 continue
             j = json.loads(out.stdout[out.stdout.index("{"):])
             j["_load_before"] = load
+            j["_load_after"] = os.getloadavg()[0]
+            j["_round"] = r
+            j["_wall_start"] = t
             runs[name].append(j)
             print(f"round {r} {name:36s} prefill {j['median_prefill_tok_s']:8.1f}  decode {j['median_decode_tok_s']:6.1f}  "
                   f"load {load:4.1f}  {time.time() - t:5.1f}s  gen[:4]={j['generated'][:4]}", flush=True)

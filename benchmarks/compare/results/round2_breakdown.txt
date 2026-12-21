@@ -1,0 +1,8 @@
+2190.056 78.163
+profile prefill (per call): total 61.897 ms | gemm 56.065 (90.6%) | attention 2.990 (4.8%) | lm_head 1.881 (3.0%) | norm 0.865 (1.4%) | silu 0.000 (0.0%) | other 0.097 (0.2%) | attention cpu-sum: rope+kv 3.404, attn 6.727
+profile decode (per token): total 13.110 ms | gemm 10.722 (81.8%) | attention 0.448 (3.4%) | lm_head 1.887 (14.4%) | norm 0.024 (0.2%) | silu 0.000 (0.0%) | other 0.029 (0.2%) | attention cpu-sum: rope+kv 0.155, attn 1.344
+gemm-only: prefill 43.80 ms (525 GFLOP/s), decode 9.058 ms/token (47.1 GB/s weights)
+2407.827 98.927
+profile prefill (per call): total 52.950 ms | gemm 48.152 (90.9%) | attention 2.329 (4.4%) | lm_head 1.569 (3.0%) | norm 0.828 (1.6%) | silu 0.000 (0.0%) | other 0.072 (0.1%) | attention cpu-sum: rope+kv 2.486, attn 5.866
+profile decode (per token): total 10.203 ms | gemm 8.335 (81.7%) | attention 0.366 (3.6%) | lm_head 1.461 (14.3%) | norm 0.022 (0.2%) | silu 0.000 (0.0%) | other 0.020 (0.2%) | attention cpu-sum: rope+kv 0.107, attn 1.101
+gemm-only: prefill 42.21 ms (545 GFLOP/s), decode 8.580 ms/token (49.7 GB/s weights)

@@ -129,3 +129,17 @@ same g++ line. Other knobs tried (all through env or existing flags): `OMP_WAIT_
 prefill or decode by more than the run-to-run noise (about +-10 % on this VM) except FA on
 with an F16 KV cache, which raises prefill by about 10 to 15 % (tier f16kv only).
 `benchmarks/compare/run_all.py` includes the MKL build, pinning and no-mmap variants.
+
+### Round-2 knobs (evaluator, 2026-12-21)
+Screened with no rebuild, through the environment (`run_all.py` names in brackets):
+- `OMP_WAIT_POLICY=ACTIVE` on the MKL build, alone and with pinning (`active`,
+  `active bind`);
+- `MKL_DYNAMIC=FALSE MKL_NUM_THREADS=4` (`mkl-nodynamic`);
+- Intel OpenMP for both ggml and MKL via
+  `LD_PRELOAD=/home/claude/competitors/mkl/root/intel_openmp-2024.2.3.data/data/lib/libiomp5.so`
+  (`iomp`; libiomp5 provides the GOMP_* entry points, so this is the runtime equivalent of
+  linking `mkl_intel_thread`);
+- no-mmap with F16 KV + FA (`kv=f16 fa=on nommap`).
+
+None beats `llama.cpp-mkl kv=f16 fa=on` (or its `bind` variant) by more than the run-to-run
+noise. See `../results/round2.md`.
