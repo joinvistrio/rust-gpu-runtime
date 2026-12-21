@@ -1,0 +1,3 @@
+[build]
+target-dir = "/home/claude/competitors/candle-target"
+rustflags = ["-C", "target-cpu=native"]
