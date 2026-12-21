@@ -85,3 +85,47 @@ Very noisy; rerun on an idle machine with default OpenMP settings before scoring
 | f32 | off | 850 | 25.4 |
 | f32 | on  | 608 | 17.9 |
 Raw JSON: `/home/claude/competitors/results/m_*_passive.json`.
+
+## Second build: BLAS backend with Intel MKL (evaluator, 2026-12-21)
+A legitimate llama.cpp configuration: `GGML_BLAS=ON` routes F32 `mul_mat` with batch
+>= 32 (i.e. prefill) to MKL `sgemm`; decode (batch 1) stays in ggml's CPU kernels.
+MKL 2024.2.2 static libraries come from the PyPI wheels `mkl-static`/`mkl-include`
+(unpacked in `/home/claude/competitors/mkl/root`). The GNU-OpenMP threading layer
+(`mkl_gnu_thread`, `mkl_gf_lp64`) is used so MKL shares libgomp with ggml's OpenMP
+threadpool (no second OpenMP runtime in the process). `FindBLAS` does not locate the
+wheel layout, so the libraries are passed explicitly.
+```
+M=/home/claude/competitors/mkl
+mkdir -p $M/mklroot-full/lib
+ln -sfn $M/mklroot/include $M/mklroot-full/include
+ln -sfn $M/root/mkl_static-2024.2.2.data/data/lib $M/mklroot-full/lib/intel64
+LIB=$M/mklroot-full/lib/intel64
+cd /home/claude/competitors/llama.cpp
+MKLROOT=$M/mklroot-full cmake -S . -B build-mkl -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_NATIVE=ON -DGGML_OPENMP=ON -DGGML_CUDA=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DGGML_CCACHE=OFF \
+  -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=Intel10_64lp \
+  "-DBLAS_LIBRARIES=-Wl,--start-group;$LIB/libmkl_gf_lp64.a;$LIB/libmkl_gnu_thread.a;$LIB/libmkl_core.a;-Wl,--end-group;-fopenmp;-lpthread;-lm;-ldl" \
+  -DBLAS_INCLUDE_DIRS=$M/mklroot-full/include
+cmake --build build-mkl -j4 --target llama
+# harness against the MKL build
+L=/home/claude/competitors/llama.cpp
+g++ -std=c++17 -O3 -march=native -DLLAMA_COMMIT_STR="\"6a72ead8115d+blas-mkl\"" -I$L/include -I$L/ggml/include \
+  benchmarks/compare/llamacpp/bench.cpp -o $L/build-mkl/bin/rgr-bench \
+  -L$L/build-mkl/bin -lllama -lggml -lggml-base -Wl,-rpath,$L/build-mkl/bin
+```
+`--verbose` shows `backend_ptrs.size() = 2` (CPU + BLAS). Accuracy (model m): KV f32 / FA
+off max|err| 3.7e-6 (tier f32 PASS), KV f16 or FA on 6.4e-4 to 6.7e-4 (tier f16kv);
+32/32 greedy tokens match the oracle in every configuration.
+
+### Knobs variant (`rgr-bench-knobs`)
+`/home/claude/competitors/llama-variants/bench_knobs.cpp` is `bench.cpp` plus one option,
+`--load-mode auto|none|mmap|mlock|mmap+mlock|dio` (sets `llama_model_params.load_mode`;
+`none` = read weights into an anonymous buffer instead of mmap), recorded as
+`config.load_mode`. Built for both builds as `build{,-mkl}/bin/rgr-bench-knobs` with the
+same g++ line. Other knobs tried (all through env or existing flags): `OMP_WAIT_POLICY=ACTIVE`,
+`OMP_PROC_BIND=close OMP_PLACES=cores`, `--ubatch 128`, KV f16/f32, FA on/off. Screening
+(2 interleaved rounds, `/home/claude/competitors/eval/screen1.json`): none changes
+prefill or decode by more than the run-to-run noise (about +-10 % on this VM) except FA on
+with an F16 KV cache, which raises prefill by about 10 to 15 % (tier f16kv only).
+`benchmarks/compare/run_all.py` includes the MKL build, pinning and no-mmap variants.
