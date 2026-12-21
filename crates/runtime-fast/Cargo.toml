@@ -1,0 +1,12 @@
+[package]
+name = "runtime-fast"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Optimized multithreaded F32 CPU decoder (AVX-512/AVX2 with scalar fallback)"
+
+[dependencies]
+runtime-model = { path = "../runtime-model" }
+
+[dev-dependencies]
+runtime-reference = { path = "../runtime-reference" }
