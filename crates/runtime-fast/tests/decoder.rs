@@ -320,9 +320,10 @@ fn nonfinite_logits_leave_cache_unchanged() {
         assert_eq!(cache.len(), 2);
         continue_matches(&fast, &mut cache, &mut fresh);
         // Documented difference: `forward_last_*` only produces (and checks)
-        // the last token's logits plus every token's final hidden state, so a
-        // nonfinite logit of an earlier token (finite hidden state) does not
-        // make it fail, while the all-logits call does.
+        // the last token's logits plus the hidden state of every token (where
+        // it enters the last layer under last-layer pruning, and the last
+        // layer's K/V entries), so a nonfinite logit of an earlier token
+        // does not make it fail, while the all-logits call does.
         let mut c1 = fast.new_kv_cache();
         assert!(fast
             .forward_with_kv_cache(&[7, 3], &[0, 1], &mut c1)
@@ -349,4 +350,156 @@ fn results_do_not_depend_on_call_history() {
     a.clear();
     let second = fast.forward_with_kv_cache(&t, &p, &mut a).unwrap();
     assert_eq!(first, second);
+}
+
+/// Max abs difference and logit scale between two logit vectors.
+fn diff(a: &[f32], b: &[f32]) -> (f64, f64) {
+    compare(a, b)
+}
+
+/// Last-layer pruning (`forward_last_*`) leaves the cache bit-identical to the
+/// unpruned path and changes the last token's logits only at F32 rounding
+/// level (the pruned token's o/gate-up/down products use the m = 1 GEMV
+/// instead of the batched GEMM tile, a different summation order).
+fn check_pruning(dir: &Path, n: usize, start: usize, tol: f64) {
+    let (config, weights) = load(dir);
+    let tokens = prompt(n, config.vocab_size, start);
+    let positions: Vec<usize> = (start..start + n).collect();
+    let mut worst = 0.0f64;
+    for threads in [1, 4] {
+        let mut fast = FastDecoder::new(config.clone(), &weights, threads).unwrap();
+        let mut caches = Vec::new();
+        let mut lasts = Vec::new();
+        for prune in [true, false] {
+            fast.set_variant(prune, fast.uses_fused_epilogues());
+            assert_eq!(fast.prunes_last_layer(), prune);
+            let mut cache = fast.new_kv_cache();
+            if start > 0 {
+                // Occupy positions 0..start first (prefix in another call).
+                let pre = prompt(start, config.vocab_size, 99);
+                fast.forward_with_kv_cache(&pre, &(0..start).collect::<Vec<_>>(), &mut cache)
+                    .unwrap();
+            }
+            lasts.push(
+                fast.forward_last_with_kv_cache(&tokens, &positions, &mut cache)
+                    .unwrap(),
+            );
+            caches.push(cache);
+        }
+        assert!(
+            caches[0].same_contents(&caches[1]),
+            "threads {threads}: pruned prefill changed the cache"
+        );
+        // The all-logits path (never pruned) leaves the same cache.
+        let mut c = fast.new_kv_cache();
+        if start > 0 {
+            let pre = prompt(start, config.vocab_size, 99);
+            fast.forward_with_kv_cache(&pre, &(0..start).collect::<Vec<_>>(), &mut c)
+                .unwrap();
+        }
+        let all = fast
+            .forward_with_kv_cache(&tokens, &positions, &mut c)
+            .unwrap();
+        assert!(c.same_contents(&caches[1]));
+        let (err, scale) = diff(&all[n - 1], &lasts[0]);
+        assert!(err <= tol * scale.max(1.0), "all-logits vs pruned: {err:e}");
+        let (err, scale) = diff(&lasts[0], &lasts[1]);
+        assert!(
+            err <= tol * scale.max(1.0),
+            "threads {threads}: pruned vs unpruned logits differ by {err:e} (scale {scale})"
+        );
+        let argmax = |x: &[f32]| runtime_fast::ops::argmax(x);
+        assert_eq!(argmax(&lasts[0]), argmax(&lasts[1]));
+        worst = worst.max(err / scale.max(1.0));
+        // Decoding continues identically from either cache.
+        fast.set_variant(true, fast.uses_fused_epilogues());
+        let p = start + n;
+        let (mut a, mut b) = (vec![0.0; config.vocab_size], vec![0.0; config.vocab_size]);
+        for step in 0..3 {
+            let tok = [(step * 5 + 2) as u32 % config.vocab_size as u32];
+            let pos = [p + step];
+            fast.forward_last_into(&tok, &pos, &mut caches[0], &mut a)
+                .unwrap();
+            fast.forward_last_into(&tok, &pos, &mut caches[1], &mut b)
+                .unwrap();
+            assert_eq!(
+                a, b,
+                "threads {threads}: decode step {step} after pruned prefill"
+            );
+        }
+        assert!(caches[0].same_contents(&caches[1]));
+    }
+    eprintln!(
+        "{}: pruning n={n} start={start}: worst |pruned - unpruned| / scale = {worst:e}",
+        dir.display()
+    );
+}
+
+#[test]
+fn pruned_prefill_matches_unpruned_fixture() {
+    let dir = fixture_dir();
+    check_pruning(&dir, 12, 0, 1e-5);
+    check_pruning(&dir, 9, 3, 1e-5);
+    check_pruning(&dir, 1, 0, 1e-5);
+}
+
+#[test]
+fn pruned_prefill_matches_unpruned_model_s() {
+    let Some(dir) = model_s_dir() else {
+        eprintln!("model s not found; skipping");
+        return;
+    };
+    check_pruning(&dir, 128, 0, 1e-5);
+    // Crosses the internal chunk: only the final chunk is pruned.
+    check_pruning(&dir, 300, 0, 1e-5);
+    check_pruning(&dir, 37, 50, 1e-5);
+}
+
+#[test]
+fn reset_reuses_cache() {
+    for threads in [1, 4] {
+        let (config, fast) = fixture_fast(threads);
+        let v = config.vocab_size;
+        let long = prompt(20, v, 1);
+        let short = prompt(5, v, 4);
+        let pos = |n: usize| (0..n).collect::<Vec<usize>>();
+
+        let mut reused = fast.new_kv_cache();
+        let first = fast
+            .forward_with_kv_cache(&long, &pos(20), &mut reused)
+            .unwrap();
+        assert_eq!(reused.len(), 20);
+        reused.reset();
+        assert!(reused.is_empty());
+        // A shorter sequence after reset: stale slots 5..20 must not leak in.
+        let mut fresh = fast.new_kv_cache();
+        let a = fast
+            .forward_with_kv_cache(&short, &pos(5), &mut reused)
+            .unwrap();
+        let b = fast
+            .forward_with_kv_cache(&short, &pos(5), &mut fresh)
+            .unwrap();
+        assert_eq!(a, b);
+        assert!(reused.same_contents(&fresh));
+        let mut out_a = vec![0.0; v];
+        let mut out_b = vec![0.0; v];
+        for t in 5..12 {
+            fast.forward_last_into(&[t as u32 % v as u32], &[t], &mut reused, &mut out_a)
+                .unwrap();
+            fast.forward_last_into(&[t as u32 % v as u32], &[t], &mut fresh, &mut out_b)
+                .unwrap();
+            assert_eq!(out_a, out_b);
+        }
+        // Reset again and repeat the first sequence: identical results.
+        reused.reset();
+        let again = fast
+            .forward_with_kv_cache(&long, &pos(20), &mut reused)
+            .unwrap();
+        assert_eq!(first, again);
+        // Positions restart at any value after a reset, like a new cache.
+        reused.reset();
+        fast.forward_with_kv_cache(&[1], &[7], &mut reused).unwrap();
+        assert_eq!(reused.len(), 1);
+        assert!(fast.forward_with_kv_cache(&[1], &[7], &mut reused).is_err());
+    }
 }

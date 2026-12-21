@@ -6,8 +6,14 @@
 //!     [--prompt-len 128] [--gen 128] [--dump-logits FILE] [--breakdown]
 //!
 //! Prints one JSON object on stdout. `--breakdown` additionally prints (on
-//! stderr) the time spent in the model's GEMMs measured in isolation.
-use runtime_fast::{decoder::Profile, matmul_t, ops, FastDecoder, PackedWeight, Pool};
+//! stderr) a per-phase profile and the time spent in the model's GEMMs
+//! measured in isolation.
+//!
+//! KV cache: every warmup run uses a freshly created cache; the timed reps
+//! share one cache, created (all pages committed) before the first rep and
+//! emptied with `FastKvCache::reset` before each rep, like a server reusing
+//! its KV buffer between requests. Cache creation is never timed.
+use runtime_fast::{decoder::Profile, matmul_t, ops, FastDecoder, FastKvCache, PackedWeight, Pool};
 use runtime_model::{ModelConfig, Weights};
 use std::{
     fs,
@@ -102,17 +108,17 @@ struct Run {
     decode_profile: Profile,
 }
 
-fn run_once(d: &FastDecoder, prompt: &[u32], gen: usize) -> Run {
+fn run_once(d: &FastDecoder, cache: &mut FastKvCache, prompt: &[u32], gen: usize) -> Run {
     let c = d.config();
     let n = prompt.len();
     let positions: Vec<usize> = (0..n).collect();
-    let mut cache = d.new_kv_cache();
+    assert!(cache.is_empty(), "each run starts from an empty cache");
     let mut logits = vec![0.0f32; c.vocab_size];
     let mut generated = Vec::with_capacity(gen + 1);
 
     d.take_profile();
     let t0 = Instant::now();
-    d.forward_last_into(prompt, &positions, &mut cache, &mut logits)
+    d.forward_last_into(prompt, &positions, cache, &mut logits)
         .unwrap_or_else(|e| panic!("prefill failed: {e}"));
     let prefill = t0.elapsed();
     let prefill_profile = d.take_profile();
@@ -123,7 +129,7 @@ fn run_once(d: &FastDecoder, prompt: &[u32], gen: usize) -> Run {
     let t1 = Instant::now();
     for step in 0..gen {
         let pos = n + step;
-        d.forward_last_into(&[next], &[pos], &mut cache, &mut logits)
+        d.forward_last_into(&[next], &[pos], cache, &mut logits)
             .unwrap_or_else(|e| panic!("decode step {step} failed: {e}"));
         next = ops::argmax(&logits) as u32;
         generated.push(next);
@@ -145,17 +151,22 @@ fn add(a: &mut Profile, b: &Profile) {
     a.gemm_ns += b.gemm_ns;
     a.attention_ns += b.attention_ns;
     a.lm_head_ns += b.lm_head_ns;
+    a.norm_ns += b.norm_ns;
+    a.silu_ns += b.silu_ns;
+    a.rope_kv_cpu_ns += b.rope_kv_cpu_ns;
+    a.attention_cpu_ns += b.attention_cpu_ns;
 }
 
 fn print_profile(what: &str, p: &Profile, calls: f64) {
     let ms = |ns: u64| ns as f64 / 1e6 / calls;
     let other = p
         .total_ns
-        .saturating_sub(p.gemm_ns + p.attention_ns + p.lm_head_ns);
+        .saturating_sub(p.gemm_ns + p.attention_ns + p.lm_head_ns + p.norm_ns + p.silu_ns);
     let pct = |ns: u64| 100.0 * ns as f64 / p.total_ns.max(1) as f64;
     eprintln!(
         "profile {what}: total {:.3} ms | gemm {:.3} ({:.1}%) | attention {:.3} ({:.1}%) | \
-         lm_head {:.3} ({:.1}%) | other {:.3} ({:.1}%)",
+         lm_head {:.3} ({:.1}%) | norm {:.3} ({:.1}%) | silu {:.3} ({:.1}%) | other {:.3} ({:.1}%) \
+         | attention cpu-sum: rope+kv {:.3}, attn {:.3}",
         ms(p.total_ns),
         ms(p.gemm_ns),
         pct(p.gemm_ns),
@@ -163,8 +174,14 @@ fn print_profile(what: &str, p: &Profile, calls: f64) {
         pct(p.attention_ns),
         ms(p.lm_head_ns),
         pct(p.lm_head_ns),
+        ms(p.norm_ns),
+        pct(p.norm_ns),
+        ms(p.silu_ns),
+        pct(p.silu_ns),
         ms(other),
-        pct(other)
+        pct(other),
+        ms(p.rope_kv_cpu_ns),
+        ms(p.attention_cpu_ns),
     );
 }
 
@@ -270,15 +287,18 @@ fn main() {
 
     let mut first: Option<Run> = None;
     for _ in 0..a.warmup {
-        let r = run_once(&decoder, &prompt, a.gen);
+        let mut fresh = decoder.new_kv_cache();
+        let r = run_once(&decoder, &mut fresh, &prompt, a.gen);
         first.get_or_insert(r);
     }
+    let mut cache = decoder.new_kv_cache();
     decoder.set_profiling(a.breakdown);
     let (mut pp, mut dp) = (Profile::default(), Profile::default());
     let mut prefill = Vec::with_capacity(a.reps);
     let mut decode = Vec::with_capacity(a.reps);
     for _ in 0..a.reps {
-        let r = run_once(&decoder, &prompt, a.gen);
+        cache.reset();
+        let r = run_once(&decoder, &mut cache, &prompt, a.gen);
         prefill.push(a.prompt_len as f64 / r.prefill.as_secs_f64());
         decode.push(a.gen as f64 / r.decode.as_secs_f64());
         add(&mut pp, &r.prefill_profile);
@@ -310,7 +330,10 @@ fn main() {
         "{{\"engine\": \"rust-gpu-runtime/runtime-fast\", \"config\": {{\"model\": {}, \
          \"prompt_len\": {}, \"gen\": {}, \"warmup\": {}, \"reps\": {}, \"dtype\": \"f32\", \
          \"kv_cache\": \"f32\", \"attention\": \"exact softmax, f32\", \"ops\": \"{simd}\", \
-         \"hidden_size\": {}, \"num_layers\": {}, \"vocab_size\": {}}}, \"threads\": {}, \
+         \"hidden_size\": {}, \"num_layers\": {}, \"vocab_size\": {}, \
+\"last_layer_pruning\": {}, \"fused_gemm_epilogues\": {}, \"kv_cache_reuse\": \"warmup: fresh cache per run; timed \
+         reps: one cache (pages committed at creation, untimed) reset between reps\"}}, \
+         \"threads\": {}, \
          \"prefill_tok_s\": {}, \"decode_tok_s\": {}, \"median_prefill_tok_s\": {:.3}, \
          \"median_decode_tok_s\": {:.3}, \"generated\": [{}]}}",
         json_str(&a.model.display().to_string()),
@@ -321,6 +344,8 @@ fn main() {
         config.hidden_size,
         config.num_layers,
         config.vocab_size,
+        decoder.prunes_last_layer(),
+        decoder.uses_fused_epilogues(),
         a.threads,
         json_floats(&prefill),
         json_floats(&decode),

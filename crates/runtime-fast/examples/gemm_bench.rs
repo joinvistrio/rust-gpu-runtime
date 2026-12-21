@@ -3,14 +3,23 @@
 //!
 //! ```text
 //! cargo run -p runtime-fast --release --example gemm_bench [-- --threads N --isa avx512|avx2|scalar --quick]
+//! cargo run -p runtime-fast --release --example gemm_bench -- --ab [--rounds R]
 //! ```
+//!
+//! `--ab`: interleaved same-window A/B of the round-1 kernels
+//! (`matmul_t_round1`) against the current ones on the decoder's prefill
+//! shapes (m = 128, cold weights) and decode GEMV shapes (m = 1, cold), plus
+//! the fused SwiGLU and residual-add epilogues against their unfused
+//! equivalents. Calls alternate old/new; medians and p25..p75 are reported.
 //!
 //! Prints pool dispatch latency, a rough peak read bandwidth (parallel sum of a
 //! 512 MiB buffer), GFLOP/s for the prefill shapes (m = 128), GB/s for the
 //! decode GEMV shapes (m = 1, hot = same weight repeated, cold = a rotating
 //! set larger than the caches), and a whole-model decode GEMV emulation (the
 //! weights of the `m` benchmark model, ~470 MB per token).
-use runtime_fast::gemm::{matmul_t_isa, Isa, PackedWeight};
+use runtime_fast::gemm::{
+    matmul_t_acc_isa, matmul_t_isa, matmul_t_round1, matmul_t_swiglu_isa, Isa, PackedWeight,
+};
 use runtime_fast::Pool;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -102,6 +111,194 @@ fn sum_avx512(x: &[f32]) -> f32 {
     _mm512_reduce_add_ps(v) + it.remainder().iter().sum::<f32>()
 }
 
+/// (median, p25, p75) of `v` (sorted in place).
+fn quart(v: &mut [f64]) -> (f64, f64, f64) {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let q = |f: f64| v[((v.len() - 1) as f64 * f).round() as usize];
+    (q(0.5), q(0.25), q(0.75))
+}
+
+/// Interleaved A/B: runs `fa` and `fb` alternately (`rounds` pairs, after a
+/// warmup) and returns their per-call seconds.
+fn ab<A: FnMut(), B: FnMut()>(mut fa: A, mut fb: B, rounds: usize) -> (Vec<f64>, Vec<f64>) {
+    fa();
+    fb();
+    let (mut ta, mut tb) = (Vec::new(), Vec::new());
+    for r in 0..rounds {
+        // Alternate which goes first, so neither always follows the other.
+        let mut one = |first: bool, ta: &mut Vec<f64>, tb: &mut Vec<f64>| {
+            let t = Instant::now();
+            if first {
+                fa();
+                ta.push(t.elapsed().as_secs_f64());
+            } else {
+                fb();
+                tb.push(t.elapsed().as_secs_f64());
+            }
+        };
+        one(r % 2 == 0, &mut ta, &mut tb);
+        one(r % 2 == 1, &mut ta, &mut tb);
+    }
+    (ta, tb)
+}
+
+fn run_ab(pool: &Pool, rounds: usize) {
+    let isa = Isa::Avx512;
+    if !isa.is_supported() {
+        println!("--ab needs AVX-512");
+        return;
+    }
+    let report = |what: &str, unit: &str, work: f64, ta: &mut [f64], tb: &mut [f64]| {
+        let (ma, la, ha) = quart(ta);
+        let (mb, lb, hb) = quart(tb);
+        println!(
+            "{what}: old {:6.1} {unit} [{:6.1}..{:6.1}]  new {:6.1} {unit} [{:6.1}..{:6.1}]  speedup {:.2}x",
+            work / ma,
+            work / ha,
+            work / la,
+            work / mb,
+            work / hb,
+            work / lb,
+            ma / mb
+        );
+    };
+    println!("interleaved A/B, {rounds} pairs per line, median [p25..p75]");
+    for &(m, n, k) in &[
+        (128usize, 3072usize, 1024usize),
+        (128, 1024, 1024),
+        (128, 5632, 1024),
+        (128, 1024, 2816),
+    ] {
+        let a = data(m * k, 1);
+        let copies = (600usize << 20).div_ceil(n * k * 4);
+        let ws: Vec<PackedWeight> = (0..copies)
+            .map(|c| PackedWeight::new(&data(n * k, 2 + c as u32), n, k))
+            .collect();
+        let mut out = vec![0.0; m * n];
+        let (mut i, mut j) = (0, 0);
+        let out_p = std::cell::RefCell::new(&mut out);
+        let (mut ta, mut tb) = ab(
+            || {
+                i = (i + 1) % copies;
+                matmul_t_round1(&a, m, k, &ws[i], &mut out_p.borrow_mut(), pool, isa)
+            },
+            || {
+                j = (j + 1) % copies;
+                matmul_t_isa(&a, m, k, &ws[j], &mut out_p.borrow_mut(), pool, isa)
+            },
+            rounds,
+        );
+        let fl = 2.0 * (m * n * k) as f64 / 1e9;
+        report(
+            &format!("prefill m={m} n={n:<5} k={k:<4} cold"),
+            "GFLOP/s",
+            fl,
+            &mut ta,
+            &mut tb,
+        );
+    }
+    for &(n, k) in &[(3072usize, 1024usize), (1024, 1024), (5632, 1024), (1024, 2816), (16384, 1024)] {
+        let bytes = n * k * 4;
+        let copies = (600usize << 20).div_ceil(bytes).max(1);
+        let ws: Vec<PackedWeight> = (0..copies)
+            .map(|c| PackedWeight::new(&data(n * k, 3 + c as u32), n, k))
+            .collect();
+        let a = data(k, 4);
+        let out = std::cell::RefCell::new(vec![0.0; n]);
+        let (mut i, mut j) = (0, 0);
+        let (mut ta, mut tb) = ab(
+            || {
+                i = (i + 1) % copies;
+                matmul_t_round1(&a, 1, k, &ws[i], &mut out.borrow_mut(), pool, isa)
+            },
+            || {
+                j = (j + 1) % copies;
+                matmul_t_isa(&a, 1, k, &ws[j], &mut out.borrow_mut(), pool, isa)
+            },
+            rounds * 4,
+        );
+        report(
+            &format!("gemv    m=1   n={n:<5} k={k:<4} cold"),
+            "GB/s",
+            bytes as f64 / 1e9,
+            &mut ta,
+            &mut tb,
+        );
+    }
+    // Epilogues: fused vs unfused (both with the current kernels).
+    for &m in &[128usize, 1] {
+        let (i_dim, k) = (2816usize, 1024usize);
+        let n = 2 * i_dim;
+        let a = data(m * k, 5);
+        let copies = (600usize << 20).div_ceil(n * k * 4);
+        let ws: Vec<PackedWeight> = (0..copies)
+            .map(|c| PackedWeight::new(&data(n * k, 50 + c as u32), n, k))
+            .collect();
+        let tmp = std::cell::RefCell::new(vec![0.0; m * n]);
+        let act = std::cell::RefCell::new(vec![0.0; m * i_dim]);
+        let (mut x, mut y) = (0, 0);
+        let (mut ta, mut tb) = ab(
+            || {
+                x = (x + 1) % copies;
+                let mut t = tmp.borrow_mut();
+                matmul_t_isa(&a, m, k, &ws[x], &mut t, pool, isa);
+                let mut o = act.borrow_mut();
+                for r in 0..m {
+                    let row = &t[r * n..(r + 1) * n];
+                    runtime_fast::ops::silu_mul(&row[..i_dim], &row[i_dim..], &mut o[r * i_dim..(r + 1) * i_dim]);
+                }
+            },
+            || {
+                y = (y + 1) % copies;
+                matmul_t_swiglu_isa(&a, m, k, &ws[y], &mut act.borrow_mut(), pool, isa)
+            },
+            if m == 1 { rounds * 4 } else { rounds },
+        );
+        let work = if m == 1 { (n * k * 4) as f64 / 1e9 } else { 2.0 * (m * n * k) as f64 / 1e9 };
+        report(
+            &format!("swiglu  m={m:<3} gate/up (unfused=old, fused=new)"),
+            if m == 1 { "GB/s" } else { "GFLOP/s" },
+            work,
+            &mut ta,
+            &mut tb,
+        );
+    }
+    for &m in &[128usize, 1] {
+        let (n, k) = (1024usize, 2816usize);
+        let a = data(m * k, 6);
+        let copies = (600usize << 20).div_ceil(n * k * 4);
+        let ws: Vec<PackedWeight> = (0..copies)
+            .map(|c| PackedWeight::new(&data(n * k, 80 + c as u32), n, k))
+            .collect();
+        let res = std::cell::RefCell::new(vec![0.0; m * n]);
+        let tmp = std::cell::RefCell::new(vec![0.0; m * n]);
+        let (mut x, mut y) = (0, 0);
+        let (mut ta, mut tb) = ab(
+            || {
+                x = (x + 1) % copies;
+                let mut t = tmp.borrow_mut();
+                matmul_t_isa(&a, m, k, &ws[x], &mut t, pool, isa);
+                for (r, v) in res.borrow_mut().iter_mut().zip(t.iter()) {
+                    *r += *v;
+                }
+            },
+            || {
+                y = (y + 1) % copies;
+                matmul_t_acc_isa(&a, m, k, &ws[y], &mut res.borrow_mut(), pool, isa)
+            },
+            if m == 1 { rounds * 4 } else { rounds },
+        );
+        let work = if m == 1 { (n * k * 4) as f64 / 1e9 } else { 2.0 * (m * n * k) as f64 / 1e9 };
+        report(
+            &format!("acc     m={m:<3} down (matmul+add=old, fused=new)"),
+            if m == 1 { "GB/s" } else { "GFLOP/s" },
+            work,
+            &mut ta,
+            &mut tb,
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| {
@@ -119,6 +316,11 @@ fn main() {
         _ => Isa::best(),
     };
     assert!(isa.is_supported(), "{isa:?} unsupported here");
+    if args.iter().any(|a| a == "--ab") {
+        let rounds: usize = arg("--rounds").and_then(|s| s.parse().ok()).unwrap_or(40);
+        run_ab(&Pool::new(threads), rounds);
+        return;
+    }
     let budget = Duration::from_millis(if quick { 300 } else { 1500 });
     let pool = Pool::new(threads);
     println!(

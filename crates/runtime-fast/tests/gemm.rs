@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Correctness of `matmul_t` (every supported kernel family, thread counts
 //! 1..=4, odd shapes) against a naive f64 reference, plus pool semantics.
-use runtime_fast::gemm::{matmul_t, matmul_t_isa, Isa, PackedWeight};
+use runtime_fast::gemm::{
+    matmul_t, matmul_t_acc, matmul_t_acc_isa, matmul_t_isa, matmul_t_round1, matmul_t_swiglu,
+    matmul_t_swiglu_isa, Isa, PackedWeight,
+};
 use runtime_fast::Pool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -76,6 +79,12 @@ const SHAPES: &[(usize, usize, usize)] = &[
     (100, 200, 77),
     (128, 160, 1024),
     (130, 50, 520),
+    // AVX-512 prefill path: one 12-row block, a 1-row tail block, several
+    // k slices (packed and unpacked activations), partial panel groups.
+    (12, 40, 64),
+    (25, 33, 1024),
+    (13, 96, 2048),
+    (20, 70, 2100),
 ];
 
 #[test]
@@ -206,6 +215,156 @@ fn deterministic_across_thread_counts() {
                 None => first = Some(out),
                 Some(f) => assert_eq!(f, &out, "{isa:?} threads={t}"),
             }
+        }
+    }
+}
+
+fn silu(x: f64) -> f64 {
+    x / (1.0 + (-x).exp())
+}
+
+#[test]
+fn acc_epilogue_matches_reference() {
+    let pools: Vec<Pool> = [1usize, 3, 4].into_iter().map(Pool::new).collect();
+    for &(m, n, k) in SHAPES.iter().chain(&[(128usize, 1024usize, 2816usize)]) {
+        let a = data(m * k, (m * 31 + n * 7 + k) as u64);
+        let w = data(n * k, (n * 5 + k * 13 + 3) as u64);
+        let base = data(m * n, 77);
+        let (r, mag) = reference(&a, &w, m, n, k);
+        let pw = PackedWeight::new(&w, n, k);
+        let want: Vec<f64> = r.iter().zip(&base).map(|(&x, &b)| x + b as f64).collect();
+        let mag2: Vec<f64> = mag.iter().zip(&base).map(|(&g, &b)| g + b.abs() as f64).collect();
+        for isa in Isa::supported() {
+            for pool in &pools {
+                let mut out = base.clone();
+                matmul_t_acc_isa(&a, m, k, &pw, &mut out, pool, isa);
+                check(
+                    &out,
+                    &want,
+                    &mag2,
+                    k + 1,
+                    &format!("acc m={m} n={n} k={k} isa={isa:?} threads={}", pool.threads()),
+                );
+            }
+        }
+        let mut out = base.clone();
+        matmul_t_acc(&a, m, k, &pw, &mut out, &pools[2]);
+        check(&out, &want, &mag2, k + 1, &format!("acc default m={m} n={n} k={k}"));
+    }
+    // k = 0 leaves the output untouched.
+    let pw = PackedWeight::new(&[], 4, 0);
+    let mut out = vec![3.0f32; 8];
+    matmul_t_acc(&[], 2, 0, &pw, &mut out, &pools[0]);
+    assert!(out.iter().all(|&v| v == 3.0));
+}
+
+#[test]
+fn swiglu_epilogue_matches_reference() {
+    let pools: Vec<Pool> = [1usize, 2, 4].into_iter().map(Pool::new).collect();
+    // (m, i, k): i multiple of 32 takes the fused path, others the fallback.
+    for &(m, i, k) in &[
+        (1usize, 64usize, 100usize),
+        (1, 40, 33),
+        (3, 96, 257),
+        (8, 32, 64),
+        (9, 64, 1024),
+        (13, 40, 70),
+        (25, 96, 300),
+        (40, 64, 2100),
+        (128, 128, 1024),
+        (128, 2816, 64),
+        (1, 2816, 1024),
+    ] {
+        let n = 2 * i;
+        let a = data(m * k, (m * 3 + i + k * 11) as u64);
+        let wg = data(i * k, (i * 7 + k) as u64);
+        let wu = data(i * k, (i * 9 + k + 1) as u64);
+        let wall: Vec<f32> = [wg.clone(), wu.clone()].concat();
+        let (r, mag) = reference(&a, &wall, m, n, k);
+        let pw = PackedWeight::from_parts(&[&wg, &wu], k);
+        let pw2 = PackedWeight::new(&wall, n, k);
+        let eps = f32::EPSILON as f64;
+        let check_sw = |out: &[f32], what: &str| {
+            for row in 0..m {
+                for j in 0..i {
+                    let (g, u) = (r[row * n + j], r[row * n + i + j]);
+                    let tg = 4.0 * eps * (k as f64).sqrt() * mag[row * n + j];
+                    let tu = 4.0 * eps * (k as f64).sqrt() * mag[row * n + i + j];
+                    let want = silu(g) * u;
+                    let tol = 1.1 * u.abs() * tg + (g.abs() + tg) * tu + 1e-5 * want.abs() + 1e-30;
+                    let o = out[row * i + j] as f64;
+                    assert!(
+                        (o - want).abs() <= tol,
+                        "{what}: ({row},{j}): got {o}, want {want}, tol {tol:e}"
+                    );
+                }
+            }
+        };
+        for isa in Isa::supported() {
+            for pool in &pools {
+                let mut out = vec![f32::NAN; m * i];
+                matmul_t_swiglu_isa(&a, m, k, &pw, &mut out, pool, isa);
+                check_sw(
+                    &out,
+                    &format!("swiglu m={m} i={i} k={k} isa={isa:?} threads={}", pool.threads()),
+                );
+            }
+        }
+        let mut o1 = vec![f32::NAN; m * i];
+        matmul_t_swiglu(&a, m, k, &pw, &mut o1, &pools[2]);
+        check_sw(&o1, &format!("swiglu default m={m} i={i} k={k}"));
+        let mut o2 = vec![f32::NAN; m * i];
+        matmul_t_swiglu(&a, m, k, &pw2, &mut o2, &pools[1]);
+        assert_eq!(o1, o2, "from_parts vs new, thread counts");
+    }
+}
+
+#[test]
+#[should_panic(expected = "even n")]
+fn swiglu_rejects_odd_n() {
+    let pw = PackedWeight::new(&[0.0; 6], 3, 2);
+    let mut out = vec![0.0; 1];
+    matmul_t_swiglu(&[0.0; 2], 1, 2, &pw, &mut out, &Pool::new(1));
+}
+
+#[test]
+fn epilogues_deterministic_across_thread_counts() {
+    let (m, i, k) = (50, 96, 1024);
+    let a = data(m * k, 21);
+    let w = data(2 * i * k, 22);
+    let pw = PackedWeight::new(&w, 2 * i, k);
+    let base = data(m * 2 * i, 23);
+    for isa in Isa::supported() {
+        let mut first: Option<(Vec<f32>, Vec<f32>)> = None;
+        for t in 1..=4 {
+            let pool = Pool::new(t);
+            let mut sw = vec![0.0; m * i];
+            matmul_t_swiglu_isa(&a, m, k, &pw, &mut sw, &pool, isa);
+            let mut acc = base.clone();
+            matmul_t_acc_isa(&a, m, k, &pw, &mut acc, &pool, isa);
+            match &first {
+                None => first = Some((sw, acc)),
+                Some(f) => {
+                    assert_eq!(f.0, sw, "swiglu {isa:?} threads={t}");
+                    assert_eq!(f.1, acc, "acc {isa:?} threads={t}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn round1_kernels_match_reference() {
+    let pool = Pool::new(4);
+    for &(m, n, k) in &[(128usize, 96usize, 1024usize), (20, 70, 600), (1, 64, 300)] {
+        let a = data(m * k, 31);
+        let w = data(n * k, 32);
+        let (r, mag) = reference(&a, &w, m, n, k);
+        let pw = PackedWeight::new(&w, n, k);
+        for isa in Isa::supported() {
+            let mut out = vec![f32::NAN; m * n];
+            matmul_t_round1(&a, m, k, &pw, &mut out, &pool, isa);
+            check(&out, &r, &mag, k, &format!("round1 m={m} n={n} k={k} {isa:?}"));
         }
     }
 }

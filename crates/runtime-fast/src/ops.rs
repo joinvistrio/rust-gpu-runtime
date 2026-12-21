@@ -106,17 +106,219 @@ pub fn rope(x: &mut [f32], cos: &[f32], sin: &[f32], scale: f32) {
     }
 }
 
+/// RoPE tables for [`rope_into`] / [`rope_inplace`] at one position: for pair
+/// `j` (angle `a_j`), `cos2[2j] = cos2[2j+1] = cos(a_j)`,
+/// `sin2[2j] = -sin(a_j)`, `sin2[2j+1] = sin(a_j)`.
+///
+/// `out = rot(x) * scale` where each pair `(a, b)` becomes
+/// `(a cos - b sin, a sin + b cos)`, i.e. `out = x * cos2 + swap(x) * sin2`
+/// (`swap` exchanges the two values of every pair).
+pub fn rope_into(x: &[f32], cos2: &[f32], sin2: &[f32], scale: f32, out: &mut [f32]) {
+    assert!(
+        x.len().is_multiple_of(2)
+            && x.len() == cos2.len()
+            && x.len() == sin2.len()
+            && x.len() == out.len(),
+        "rope_into lengths"
+    );
+    // SAFETY: lengths checked; `x` and `out` are distinct borrows.
+    unsafe { rope_raw(x.as_ptr(), cos2, sin2, scale, out.as_mut_ptr(), x.len()) }
+}
+
+/// In-place [`rope_into`].
+pub fn rope_inplace(x: &mut [f32], cos2: &[f32], sin2: &[f32], scale: f32) {
+    assert!(
+        x.len().is_multiple_of(2) && x.len() == cos2.len() && x.len() == sin2.len(),
+        "rope_inplace lengths"
+    );
+    let p = x.as_mut_ptr();
+    // SAFETY: lengths checked; every element is read before it is written
+    // (pairwise, within one vector / one pair).
+    unsafe { rope_raw(p, cos2, sin2, scale, p, x.len()) }
+}
+
+/// # Safety
+/// `x` readable and `out` writable for `n` floats (they may be equal, but must
+/// not otherwise overlap); `cos2`/`sin2` hold `n` values; `n` is even.
+unsafe fn rope_raw(x: *const f32, cos2: &[f32], sin2: &[f32], scale: f32, out: *mut f32, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if simd_enabled() {
+        // SAFETY: AVX-512F detected; forwarded contract.
+        unsafe { avx::rope(x, cos2.as_ptr(), sin2.as_ptr(), scale, out, n) };
+        return;
+    }
+    for j in (0..n).step_by(2) {
+        // SAFETY: `j + 1 < n`; both values are read before either is written.
+        unsafe {
+            let (a, b) = (*x.add(j), *x.add(j + 1));
+            let r0 = a * cos2[j] + b * sin2[j];
+            let r1 = b * cos2[j + 1] + a * sin2[j + 1];
+            *out.add(j) = r0 * scale;
+            *out.add(j + 1) = r1 * scale;
+        }
+    }
+}
+
+/// Hints that the `n` floats from `p` will soon be read (prefetch into L1).
+/// Never faults and never dereferences `p` (any address is allowed).
+#[inline]
+pub fn prefetch(p: *const f32, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    for off in (0..n).step_by(16) {
+        // SAFETY: a prefetch is a hint; it cannot fault.
+        unsafe {
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
+                p.wrapping_add(off) as *const i8,
+            )
+        };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (p, n);
+}
+
+/// Hints that the `n` floats from `p` will soon be written (prefetch for
+/// ownership). Never faults and never dereferences `p`.
+#[inline]
+pub fn prefetch_write(p: *const f32, n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    for off in (0..n).step_by(16) {
+        // SAFETY: a prefetch is a hint; it cannot fault.
+        unsafe {
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_ET0 }>(
+                p.wrapping_add(off) as *const i8,
+            )
+        };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (p, n);
+}
+
+/// Positions per key block of the K cache layout.
+///
+/// Keys of one head are stored "block-transposed": positions are grouped in
+/// blocks of `KB`, and inside a block each dimension's `KB` values are
+/// contiguous: key `t`, dimension `d` lives at
+/// `kt[(t / KB * dim + d) * KB + t % KB]` (see [`key_index`]). A query's
+/// scores for 16 keys then come out of one vector FMA chain (no horizontal
+/// sums), and reading the keys of `ctx` positions is one sequential stream of
+/// `ceil(ctx / KB)` blocks of `dim * KB` floats.
+pub const KB: usize = 16;
+
+/// Index of key `t`, dimension `d` in a head's K block layout (see [`KB`]).
+#[inline]
+pub fn key_index(t: usize, d: usize, dim: usize) -> usize {
+    (t / KB * dim + d) * KB + t % KB
+}
+
+/// Length a head's K storage needs for `ctx` positions.
+pub fn keys_len(ctx: usize, dim: usize) -> usize {
+    ctx.div_ceil(KB) * KB * dim
+}
+
+/// Appends keys: for every row `r < rows` of `k` (row-major, `dim` floats
+/// per row) writes key position `slot0 + r` of `kt` (block layout, see
+/// [`KB`]). Upcoming destination blocks are prefetched for writing.
+pub fn store_keys(k: &[f32], rows: usize, dim: usize, kt: &mut [f32], slot0: usize) {
+    if rows == 0 || dim == 0 {
+        return;
+    }
+    assert!(
+        k.len() >= rows * dim && kt.len() >= keys_len(slot0 + rows, dim) && dim * KB < (1 << 28),
+        "store_keys shapes"
+    );
+    #[cfg(target_arch = "x86_64")]
+    if simd_enabled() && rows >= 4 {
+        // SAFETY: AVX-512F detected; every access is bounded by the checks
+        // above (partial blocks use masked gathers/stores).
+        unsafe { avx::store_keys(k, rows, dim, kt, slot0) };
+        return;
+    }
+    for r in 0..rows {
+        for d in 0..dim {
+            kt[key_index(slot0 + r, d, dim)] = k[r * dim + d];
+        }
+    }
+}
+
+/// Rotates and appends keys: row `r < rows` of `src` (row `r` starts at
+/// `r * src_stride`, `dim` values) is rotated for position `pos0 + r` and
+/// stored as key position `slot0 + r` of `kt` (block layout, see [`KB`]).
+///
+/// `cos_t` / `sin_t` are transposed RoPE tables: for pair `j` and position
+/// `p`, `cos_t[j * tstride + p] = cos(angle(p, j))`, likewise `sin_t`. The
+/// stored values are bit-identical to `rope_into` (with the pairwise tables
+/// of the same angles, scale 1) followed by [`store_keys`].
+#[allow(clippy::too_many_arguments)]
+pub fn rope_store_keys(
+    src: &[f32],
+    src_stride: usize,
+    rows: usize,
+    dim: usize,
+    cos_t: &[f32],
+    sin_t: &[f32],
+    tstride: usize,
+    pos0: usize,
+    kt: &mut [f32],
+    slot0: usize,
+) {
+    if rows == 0 || dim == 0 {
+        return;
+    }
+    let half = dim / 2;
+    assert!(
+        dim.is_multiple_of(2)
+            && src_stride >= dim
+            && src.len() >= (rows - 1) * src_stride + dim
+            && pos0 + rows <= tstride
+            && cos_t.len() >= half * tstride
+            && sin_t.len() >= half * tstride
+            && kt.len() >= keys_len(slot0 + rows, dim)
+            && src_stride * KB < (1 << 28),
+        "rope_store_keys shapes"
+    );
+    #[cfg(target_arch = "x86_64")]
+    if simd_enabled() {
+        // SAFETY: AVX-512F detected; every access is bounded by the checks
+        // above (partial blocks use masked gathers/loads/stores).
+        unsafe {
+            avx::rope_store_keys(
+                src, src_stride, rows, dim, cos_t, sin_t, tstride, pos0, kt, slot0,
+            )
+        };
+        return;
+    }
+    let mut tmp = vec![0.0f32; dim];
+    let (mut c2, mut s2) = (vec![0.0f32; dim], vec![0.0f32; dim]);
+    for r in 0..rows {
+        let p = pos0 + r;
+        for j in 0..half {
+            let (c, sn) = (cos_t[j * tstride + p], sin_t[j * tstride + p]);
+            c2[2 * j] = c;
+            c2[2 * j + 1] = c;
+            s2[2 * j] = -sn;
+            s2[2 * j + 1] = sn;
+        }
+        rope_into(
+            &src[r * src_stride..r * src_stride + dim],
+            &c2,
+            &s2,
+            1.0,
+            &mut tmp,
+        );
+        store_keys(&tmp, 1, dim, kt, slot0 + r);
+    }
+}
+
 /// Single-query attention for one head over `ctx` cached positions.
 ///
 /// - `q`: the (already scaled) query, `dim = q.len()`.
-/// - `kt`: keys transposed, `kt[d * stride + t]` (length >= `dim * stride`).
+/// - `kt`: keys in the block layout of [`KB`] (length >= `keys_len(ctx, dim)`).
 /// - `v`: values, `v[t * dim + d]` (length >= `ctx * dim`).
 /// - `scores`: scratch of length >= `ctx`.
 /// - `out`: `sum_t softmax(q . k_t)_t * v_t`, length `dim`.
 pub fn attention_row(
     q: &[f32],
     kt: &[f32],
-    stride: usize,
     v: &[f32],
     ctx: usize,
     scores: &mut [f32],
@@ -125,9 +327,8 @@ pub fn attention_row(
     let dim = q.len();
     assert!(
         ctx >= 1
-            && ctx <= stride
             && out.len() == dim
-            && kt.len() >= dim * stride
+            && kt.len() >= keys_len(ctx, dim)
             && v.len() >= ctx * dim
             && scores.len() >= ctx,
         "attention_row shapes"
@@ -136,28 +337,32 @@ pub fn attention_row(
     if simd_enabled() {
         // SAFETY: AVX-512F detected; every access is bounded by the shape
         // checks above (tails use masked loads/stores).
-        unsafe { avx::attention_row(q, kt, stride, v, ctx, scores, out) };
+        unsafe { avx::attention_row(q, kt, v, ctx, scores, out) };
         return;
     }
-    scalar::attention_row(q, kt, stride, v, ctx, scores, out);
+    scalar::attention_row(q, kt, v, ctx, scores, out);
 }
 
-/// Causal attention for `qs.len()` (1..=4) consecutive queries of one head,
+/// Causal attention for `qs.len()` (1..=8) consecutive queries of one head,
 /// sharing the K/V loads. Query `j` (`qs[j]`, length `dim`) attends to the
-/// first `ctx0 + j` positions and writes `outs[j]`. `kt`/`v`/`stride` are as in
-/// [`attention_row`]; `scores` must hold `(nq - 1) * stride + ctx0 + nq - 1`
-/// values.
+/// first `ctx0 + j` positions and writes `outs[j]`. `kt`/`v` are as in
+/// [`attention_row`]; `scores` holds one row of `stride >= ctx0 + nq - 1`
+/// values per query (`(nq - 1) * stride + ctx0 + nq - 1` in total).
+///
+/// Each query's result does not depend on how many queries share the call
+/// (the per-query operation sequence is the same), except through the
+/// zero-probability tail positions a non-last query skips, which add `+0`.
 pub fn attention_block(
     qs: &[&[f32]],
     kt: &[f32],
-    stride: usize,
     v: &[f32],
     ctx0: usize,
     scores: &mut [f32],
+    stride: usize,
     outs: &mut [&mut [f32]],
 ) {
     let nq = qs.len();
-    assert!((1..=4).contains(&nq), "attention_block: 1..=4 queries");
+    assert!((1..=8).contains(&nq), "attention_block: 1..=8 queries");
     let dim = qs[0].len();
     let ctx = ctx0 + nq - 1;
     assert!(
@@ -167,7 +372,7 @@ pub fn attention_block(
             && outs.len() == nq
             && qs.iter().all(|q| q.len() == dim)
             && outs.iter().all(|o| o.len() == dim)
-            && kt.len() >= dim * stride
+            && kt.len() >= keys_len(ctx, dim)
             && v.len() >= ctx * dim
             && scores.len() >= (nq - 1) * stride + ctx,
         "attention_block shapes"
@@ -177,16 +382,20 @@ pub fn attention_block(
         // SAFETY: AVX-512F detected; accesses bounded by the checks above.
         unsafe {
             match nq {
-                1 => avx::attention_block::<1>(qs, kt, stride, v, ctx0, scores, outs),
-                2 => avx::attention_block::<2>(qs, kt, stride, v, ctx0, scores, outs),
-                3 => avx::attention_block::<3>(qs, kt, stride, v, ctx0, scores, outs),
-                _ => avx::attention_block::<4>(qs, kt, stride, v, ctx0, scores, outs),
+                1 => avx::attention_block::<1, 4>(qs, kt, v, ctx0, scores, stride, outs),
+                2 => avx::attention_block::<2, 4>(qs, kt, v, ctx0, scores, stride, outs),
+                3 => avx::attention_block::<3, 4>(qs, kt, v, ctx0, scores, stride, outs),
+                4 => avx::attention_block::<4, 4>(qs, kt, v, ctx0, scores, stride, outs),
+                5 => avx::attention_block::<5, 2>(qs, kt, v, ctx0, scores, stride, outs),
+                6 => avx::attention_block::<6, 2>(qs, kt, v, ctx0, scores, stride, outs),
+                7 => avx::attention_block::<7, 2>(qs, kt, v, ctx0, scores, stride, outs),
+                _ => avx::attention_block::<8, 2>(qs, kt, v, ctx0, scores, stride, outs),
             }
         }
         return;
     }
     for (j, (q, out)) in qs.iter().zip(outs.iter_mut()).enumerate() {
-        scalar::attention_row(q, kt, stride, v, ctx0 + j, scores, out);
+        scalar::attention_row(q, kt, v, ctx0 + j, scores, out);
     }
 }
 
@@ -229,7 +438,6 @@ pub mod scalar {
     pub fn attention_row(
         q: &[f32],
         kt: &[f32],
-        stride: usize,
         v: &[f32],
         ctx: usize,
         scores: &mut [f32],
@@ -239,9 +447,8 @@ pub mod scalar {
         let scores = &mut scores[..ctx];
         scores.fill(0.0);
         for (d, &qd) in q.iter().enumerate() {
-            let row = &kt[d * stride..d * stride + ctx];
-            for (s, &k) in scores.iter_mut().zip(row) {
-                *s += qd * k;
+            for (t, s) in scores.iter_mut().enumerate() {
+                *s += qd * kt[super::key_index(t, d, dim)];
             }
         }
         let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -300,6 +507,133 @@ mod avx {
         let r2 = _mm512_mul_ps(r, r);
         let y = _mm512_add_ps(_mm512_fmadd_ps(p, r2, r), _mm512_set1_ps(1.0));
         _mm512_scalef_ps(y, n)
+    }
+
+    /// See `super::rope_raw`.
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn rope(
+        x: *const f32,
+        cos2: *const f32,
+        sin2: *const f32,
+        scale: f32,
+        out: *mut f32,
+        n: usize,
+    ) {
+        let vs = _mm512_set1_ps(scale);
+        let mut i = 0;
+        while i < n {
+            // Tails are even, so pairs never straddle the mask edge.
+            let m = mask(n - i);
+            let v = _mm512_maskz_loadu_ps(m, x.add(i));
+            let sw = _mm512_permute_ps::<0b1011_0001>(v);
+            let r = _mm512_fmadd_ps(
+                v,
+                _mm512_maskz_loadu_ps(m, cos2.add(i)),
+                _mm512_mul_ps(sw, _mm512_maskz_loadu_ps(m, sin2.add(i))),
+            );
+            let r = if scale == 1.0 {
+                r
+            } else {
+                _mm512_mul_ps(r, vs)
+            };
+            _mm512_mask_storeu_ps(out.add(i), m, r);
+            i += 16;
+        }
+    }
+
+    /// See `super::rope_store_keys`.
+    #[target_feature(enable = "avx512f")]
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn rope_store_keys(
+        src: &[f32],
+        src_stride: usize,
+        rows: usize,
+        dim: usize,
+        cos_t: &[f32],
+        sin_t: &[f32],
+        tstride: usize,
+        pos0: usize,
+        kt: &mut [f32],
+        slot0: usize,
+    ) {
+        use super::KB;
+        let (ps, pd, pc, pn) = (
+            src.as_ptr(),
+            kt.as_mut_ptr(),
+            cos_t.as_ptr(),
+            sin_t.as_ptr(),
+        );
+        let lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        let end = slot0 + rows;
+        let mut b = slot0 / KB;
+        while b * KB < end {
+            let (lo, hi) = (slot0.max(b * KB) - b * KB, end.min((b + 1) * KB) - b * KB);
+            let m: __mmask16 = (((1u32 << hi) - 1) & !((1u32 << lo) - 1)) as __mmask16;
+            // Row (and position offset) of lane 0; lanes below `lo` are masked
+            // off, so their (possibly out-of-range) addresses are never used.
+            let r_lane0 = (b * KB) as isize - slot0 as isize;
+            let idx = _mm512_mullo_epi32(lanes, _mm512_set1_epi32(src_stride as i32));
+            let src0 = ps.wrapping_offset(r_lane0 * src_stride as isize);
+            let p_lane0 = pos0 as isize + r_lane0;
+            let blk = pd.add(b * dim * KB);
+            for j in 0..dim / 2 {
+                let a = _mm512_mask_i32gather_ps::<4>(
+                    _mm512_setzero_ps(),
+                    m,
+                    idx,
+                    src0.wrapping_add(2 * j) as _,
+                );
+                let bb = _mm512_mask_i32gather_ps::<4>(
+                    _mm512_setzero_ps(),
+                    m,
+                    idx,
+                    src0.wrapping_add(2 * j + 1) as _,
+                );
+                let toff = (j * tstride) as isize + p_lane0;
+                let c = _mm512_maskz_loadu_ps(m, pc.wrapping_offset(toff));
+                let sn = _mm512_maskz_loadu_ps(m, pn.wrapping_offset(toff));
+                // Same roundings as `rope`: (a c - round(b s), b c + round(a s)).
+                let o0 = _mm512_fmsub_ps(a, c, _mm512_mul_ps(bb, sn));
+                let o1 = _mm512_fmadd_ps(bb, c, _mm512_mul_ps(a, sn));
+                _mm512_mask_storeu_ps(blk.add(2 * j * KB), m, o0);
+                _mm512_mask_storeu_ps(blk.add((2 * j + 1) * KB), m, o1);
+            }
+            b += 1;
+        }
+    }
+
+    /// See `super::store_keys`.
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn store_keys(k: &[f32], rows: usize, dim: usize, kt: &mut [f32], slot0: usize) {
+        use super::KB;
+        let (pk, pd) = (k.as_ptr(), kt.as_mut_ptr());
+        let lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        let end = slot0 + rows;
+        let mut b = slot0 / KB;
+        while b * KB < end {
+            let (lo, hi) = (slot0.max(b * KB) - b * KB, end.min((b + 1) * KB) - b * KB);
+            // Lanes lo..hi of block b hold rows r0..r0 + (hi - lo).
+            let m: __mmask16 = (((1u32 << hi) - 1) & !((1u32 << lo) - 1)) as __mmask16;
+            let r0 = b * KB + lo - slot0;
+            // Gather offsets relative to row r0 (masked-off lanes unused).
+            let idx = _mm512_mullo_epi32(
+                _mm512_sub_epi32(lanes, _mm512_set1_epi32(lo as i32)),
+                _mm512_set1_epi32(dim as i32),
+            );
+            let blk = pd.add(b * dim * KB);
+            let next = blk.wrapping_add(dim * KB);
+            if (b + 1) * KB < end {
+                for l in (0..dim * KB).step_by(16) {
+                    _mm_prefetch::<_MM_HINT_ET0>(next.wrapping_add(l) as *const i8);
+                }
+            }
+            let src = pk.add(r0 * dim);
+            for d in 0..dim {
+                let v = _mm512_mask_i32gather_ps::<4>(_mm512_setzero_ps(), m, idx, src.add(d) as _);
+                _mm512_mask_storeu_ps(blk.add(d * KB), m, v);
+            }
+            b += 1;
+        }
     }
 
     #[target_feature(enable = "avx512f")]
@@ -394,12 +728,12 @@ mod avx {
     pub unsafe fn attention_row(
         q: &[f32],
         kt: &[f32],
-        stride: usize,
         v: &[f32],
         ctx: usize,
         scores: &mut [f32],
         out: &mut [f32],
     ) {
+        use super::KB;
         let dim = q.len();
         let (pk, pv, ps, po) = (
             kt.as_ptr(),
@@ -407,16 +741,17 @@ mod avx {
             scores.as_mut_ptr(),
             out.as_mut_ptr(),
         );
+        let blk = |t: usize| pk.add(t / KB * dim * KB);
 
-        // Scores: 16 keys per vector, keys transposed so no horizontal sums.
+        // Scores: 16 keys per vector (one key block); 4 blocks per step.
         let mut t = 0;
         while t + 64 <= ctx {
             let mut acc = [_mm512_setzero_ps(); 4];
+            let b: [*const f32; 4] = std::array::from_fn(|j| blk(t + 16 * j));
             for (d, &qd) in q.iter().enumerate() {
                 let qv = _mm512_set1_ps(qd);
-                let row = pk.add(d * stride + t);
                 for (j, a) in acc.iter_mut().enumerate() {
-                    *a = _mm512_fmadd_ps(qv, _mm512_loadu_ps(row.add(16 * j)), *a);
+                    *a = _mm512_fmadd_ps(qv, _mm512_loadu_ps(b[j].add(d * KB)), *a);
                 }
             }
             for (j, a) in acc.iter().enumerate() {
@@ -426,10 +761,14 @@ mod avx {
         }
         while t < ctx {
             let m = mask(ctx - t);
+            let b = blk(t);
             let mut acc = _mm512_setzero_ps();
             for (d, &qd) in q.iter().enumerate() {
-                let row = pk.add(d * stride + t);
-                acc = _mm512_fmadd_ps(_mm512_set1_ps(qd), _mm512_maskz_loadu_ps(m, row), acc);
+                acc = _mm512_fmadd_ps(
+                    _mm512_set1_ps(qd),
+                    _mm512_maskz_loadu_ps(m, b.add(d * KB)),
+                    acc,
+                );
             }
             _mm512_mask_storeu_ps(ps.add(t), m, acc);
             t += 16;
@@ -505,45 +844,66 @@ mod avx {
         1.0 / _mm512_reduce_add_ps(vsum)
     }
 
-    /// `NQ` consecutive causal queries; see `ops::attention_block`.
+    /// `NQ` consecutive causal queries; see `ops::attention_block`. The value
+    /// pass covers `16 * DV` output lanes per step (`NQ * DV <= 16`
+    /// accumulators).
     #[target_feature(enable = "avx512f")]
-    pub unsafe fn attention_block<const NQ: usize>(
+    pub unsafe fn attention_block<const NQ: usize, const DV: usize>(
         qs: &[&[f32]],
         kt: &[f32],
-        stride: usize,
         v: &[f32],
         ctx0: usize,
         scores: &mut [f32],
+        stride: usize,
         outs: &mut [&mut [f32]],
     ) {
+        use super::KB;
         let dim = qs[0].len();
         let ctx = ctx0 + NQ - 1;
         let pq: [*const f32; NQ] = std::array::from_fn(|j| qs[j].as_ptr());
         let po: [*mut f32; NQ] = std::array::from_fn(|j| outs[j].as_mut_ptr());
         let (pk, pv, ps) = (kt.as_ptr(), v.as_ptr(), scores.as_mut_ptr());
 
-        // Scores: 32 keys x NQ queries per step (2 * NQ independent chains).
+        // Scores: 32 keys x NQ queries per step (2 * NQ independent chains);
+        // a last partial chunk of at most 16 keys uses one vector per query.
         let mut t = 0;
         while t < ctx {
-            let m0 = mask(ctx - t);
-            let m1 = mask(ctx.saturating_sub(t + 16));
-            let mut acc = [[_mm512_setzero_ps(); 2]; NQ];
-            for d in 0..dim {
-                let row = pk.add(d * stride + t);
-                let k0 = _mm512_maskz_loadu_ps(m0, row);
-                let k1 = _mm512_maskz_loadu_ps(m1, row.add(16));
-                for (j, a) in acc.iter_mut().enumerate() {
-                    let qv = _mm512_set1_ps(*pq[j].add(d));
-                    a[0] = _mm512_fmadd_ps(qv, k0, a[0]);
-                    a[1] = _mm512_fmadd_ps(qv, k1, a[1]);
+            let rem = ctx - t;
+            if rem > 16 {
+                let m1 = mask(rem - 16);
+                let mut acc = [[_mm512_setzero_ps(); 2]; NQ];
+                // `t` is a multiple of KB: keys t.. and t + 16.. are blocks.
+                let (b0, b1) = (pk.add(t / KB * dim * KB), pk.add((t / KB + 1) * dim * KB));
+                for d in 0..dim {
+                    let k0 = _mm512_loadu_ps(b0.add(d * KB));
+                    let k1 = _mm512_maskz_loadu_ps(m1, b1.add(d * KB));
+                    for (j, a) in acc.iter_mut().enumerate() {
+                        let qv = _mm512_set1_ps(*pq[j].add(d));
+                        a[0] = _mm512_fmadd_ps(qv, k0, a[0]);
+                        a[1] = _mm512_fmadd_ps(qv, k1, a[1]);
+                    }
                 }
+                for (j, a) in acc.iter().enumerate() {
+                    let row = ps.add(j * stride + t);
+                    _mm512_storeu_ps(row, a[0]);
+                    _mm512_mask_storeu_ps(row.add(16), m1, a[1]);
+                }
+                t += 32;
+            } else {
+                let m0 = mask(rem);
+                let mut acc = [_mm512_setzero_ps(); NQ];
+                let b0 = pk.add(t / KB * dim * KB);
+                for d in 0..dim {
+                    let k0 = _mm512_maskz_loadu_ps(m0, b0.add(d * KB));
+                    for (j, a) in acc.iter_mut().enumerate() {
+                        *a = _mm512_fmadd_ps(_mm512_set1_ps(*pq[j].add(d)), k0, *a);
+                    }
+                }
+                for (j, a) in acc.iter().enumerate() {
+                    _mm512_mask_storeu_ps(ps.add(j * stride + t), m0, *a);
+                }
+                t += 16;
             }
-            for (j, a) in acc.iter().enumerate() {
-                let row = ps.add(j * stride + t);
-                _mm512_mask_storeu_ps(row, m0, a[0]);
-                _mm512_mask_storeu_ps(row.add(16), m1, a[1]);
-            }
-            t += 32;
         }
 
         // Softmax per query over its own causal prefix; positions past it get
@@ -557,20 +917,17 @@ mod avx {
             }
         }
 
-        // Values: 64 lanes x NQ queries per step (4 * NQ chains), each value
-        // row loaded once for all queries.
+        // Values: 16 * DV lanes x NQ queries per step (NQ * DV chains), each
+        // value row loaded once for all queries.
+        let width = 16 * DV;
         let mut d0 = 0;
         while d0 < dim {
-            let m = dmasks(dim, d0);
-            let mut acc = [[_mm512_setzero_ps(); 4]; NQ];
+            let m: [__mmask16; DV] = std::array::from_fn(|c| mask(dim.saturating_sub(d0 + 16 * c)));
+            let mut acc = [[_mm512_setzero_ps(); DV]; NQ];
             for t in 0..ctx {
                 let row = pv.add(t * dim + d0);
-                let vr = [
-                    _mm512_maskz_loadu_ps(m[0], row),
-                    _mm512_maskz_loadu_ps(m[1], row.add(16)),
-                    _mm512_maskz_loadu_ps(m[2], row.add(32)),
-                    _mm512_maskz_loadu_ps(m[3], row.add(48)),
-                ];
+                let vr: [__m512; DV] =
+                    std::array::from_fn(|c| _mm512_maskz_loadu_ps(m[c], row.add(16 * c)));
                 for (j, a) in acc.iter_mut().enumerate() {
                     let p = _mm512_set1_ps(*ps.add(j * stride + t));
                     for (x, &vv) in a.iter_mut().zip(&vr) {
@@ -584,7 +941,7 @@ mod avx {
                     _mm512_mask_storeu_ps(po[j].add(d0 + 16 * c), m[c], r);
                 }
             }
-            d0 += 64;
+            d0 += width;
         }
     }
 
@@ -675,18 +1032,18 @@ mod tests {
             (2, 3, 3),
         ] {
             let q: Vec<f32> = data(dim, 4).iter().map(|v| v * 3.0).collect();
-            let kt = data(dim * stride, 5);
+            let kt = data(keys_len(stride, dim), 5);
             let v = data(stride * dim, 6);
             let mut s = vec![0.0; stride];
             let (mut a, mut b) = (vec![0.0; dim], vec![0.0; dim]);
-            attention_row(&q, &kt, stride, &v, ctx, &mut s, &mut a);
-            scalar::attention_row(&q, &kt, stride, &v, ctx, &mut s, &mut b);
+            attention_row(&q, &kt, &v, ctx, &mut s, &mut a);
+            scalar::attention_row(&q, &kt, &v, ctx, &mut s, &mut b);
             close(&a, &b, 2e-6);
             // Against an F64 evaluation.
             let sc: Vec<f64> = (0..ctx)
                 .map(|t| {
                     (0..dim)
-                        .map(|d| f64::from(q[d]) * f64::from(kt[d * stride + t]))
+                        .map(|d| f64::from(q[d]) * f64::from(kt[key_index(t, d, dim)]))
                         .sum()
                 })
                 .collect();
@@ -715,25 +1072,121 @@ mod tests {
             (80, 40, 30),
             (2, 6, 3),
         ] {
-            for nq in 1..=4 {
+            for nq in 1..=8 {
                 if ctx0 + nq - 1 > stride {
                     continue;
                 }
                 let q: Vec<Vec<f32>> = (0..nq)
                     .map(|j| data(dim, 10 + j as u32).iter().map(|v| v * 2.0).collect())
                     .collect();
-                let kt = data(dim * stride, 5);
+                let kt = data(keys_len(stride, dim), 5);
                 let v = data(stride * dim, 6);
-                let mut s = vec![0.0; 4 * stride];
+                let mut s = vec![0.0; 8 * stride];
                 let mut outs = vec![vec![0.0f32; dim]; nq];
                 let qs: Vec<&[f32]> = q.iter().map(|x| &x[..]).collect();
                 let mut os: Vec<&mut [f32]> = outs.iter_mut().map(|x| &mut x[..]).collect();
-                attention_block(&qs, &kt, stride, &v, ctx0, &mut s, &mut os);
+                attention_block(&qs, &kt, &v, ctx0, &mut s, stride, &mut os);
                 for j in 0..nq {
                     let mut want = vec![0.0; dim];
-                    scalar::attention_row(&q[j], &kt, stride, &v, ctx0 + j, &mut s, &mut want);
+                    scalar::attention_row(&q[j], &kt, &v, ctx0 + j, &mut s, &mut want);
                     close(&outs[j], &want, 2e-6);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn store_keys_matches_scalar() {
+        for (dim, slot0, rows) in [
+            (64, 0, 128),
+            (64, 5, 1),
+            (64, 3, 40),
+            (4, 15, 17),
+            (80, 30, 2),
+            (2, 0, 16),
+        ] {
+            let k = data(rows * dim, 9);
+            let len = keys_len(slot0 + rows + 20, dim);
+            let mut a = vec![-1.0f32; len];
+            store_keys(&k, rows, dim, &mut a, slot0);
+            let mut b = vec![-1.0f32; len];
+            for r in 0..rows {
+                for d in 0..dim {
+                    b[key_index(slot0 + r, d, dim)] = k[r * dim + d];
+                }
+            }
+            assert_eq!(a, b, "dim {dim} slot0 {slot0} rows {rows}");
+        }
+    }
+
+    #[test]
+    fn rope_store_keys_matches_rope_then_store() {
+        for (dim, tstride, pos0, slot0, rows, src_stride) in [
+            (64, 512, 0, 0, 128, 192),
+            (64, 512, 7, 3, 40, 64),
+            (64, 512, 100, 0, 1, 64),
+            (6, 40, 2, 15, 17, 9),
+            (2, 20, 0, 5, 3, 2),
+        ] {
+            let half = dim / 2;
+            let src = data((rows - 1) * src_stride + dim, 21);
+            let cos_t = data(half * tstride, 22);
+            let sin_t = data(half * tstride, 23);
+            let len = keys_len(slot0 + rows + 5, dim);
+            let mut a = vec![-1.0f32; len];
+            rope_store_keys(
+                &src, src_stride, rows, dim, &cos_t, &sin_t, tstride, pos0, &mut a, slot0,
+            );
+            let mut b = vec![-1.0f32; len];
+            let mut tmp = vec![0.0f32; dim];
+            for r in 0..rows {
+                let p = pos0 + r;
+                let c2: Vec<f32> = (0..dim).map(|i| cos_t[(i / 2) * tstride + p]).collect();
+                let s2: Vec<f32> = (0..dim)
+                    .map(|i| {
+                        let v = sin_t[(i / 2) * tstride + p];
+                        if i % 2 == 0 {
+                            -v
+                        } else {
+                            v
+                        }
+                    })
+                    .collect();
+                rope_into(
+                    &src[r * src_stride..r * src_stride + dim],
+                    &c2,
+                    &s2,
+                    1.0,
+                    &mut tmp,
+                );
+                store_keys(&tmp, 1, dim, &mut b, slot0 + r);
+            }
+            assert_eq!(a, b, "dim {dim} pos0 {pos0} slot0 {slot0} rows {rows}");
+        }
+    }
+
+    #[test]
+    fn rope_simd_matches_scalar() {
+        for dim in [2, 6, 16, 64, 66] {
+            let x = data(dim, 11);
+            let c = data(dim, 12);
+            let sn = data(dim, 13);
+            // Pairwise tables: cos2[2j] == cos2[2j+1], sin2[2j] == -sin2[2j+1].
+            let cos2: Vec<f32> = (0..dim).map(|i| c[i & !1]).collect();
+            let sin2: Vec<f32> = (0..dim)
+                .map(|i| if i % 2 == 0 { -sn[i] } else { sn[i - 1] })
+                .collect();
+            for scale in [1.0f32, 0.125, 0.3] {
+                let mut a = vec![0.0; dim];
+                rope_into(&x, &cos2, &sin2, scale, &mut a);
+                let mut b = x.clone();
+                rope_inplace(&mut b, &cos2, &sin2, scale);
+                assert_eq!(a, b);
+                let half_c: Vec<f32> = (0..dim / 2).map(|j| cos2[2 * j]).collect();
+                let half_s: Vec<f32> = (0..dim / 2).map(|j| sin2[2 * j + 1]).collect();
+                let mut want = x.clone();
+                rope(&mut want, &half_c, &half_s, scale);
+                close(&a, &want, 1e-6);
             }
         }
     }
