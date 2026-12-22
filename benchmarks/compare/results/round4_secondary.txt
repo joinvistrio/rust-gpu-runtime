@@ -1,0 +1,6 @@
+prefill: runtime-fast / runtime-fast r3            n=14 median 1.192 HL 1.188 [95% lower 1.089, upper 1.208] p(>1) 0.003357 (Holm 0.01007) p(<1) 0.9974 wins 11/14 -> significant gain
+decode: runtime-fast / runtime-fast r3             n=14 median 1.174 HL 1.188 [95% lower 1.115, upper 1.239] p(>1) 0.0001831 (Holm 0.0009155) p(<1) 0.9999 wins 13/14 -> significant gain
+prefill: runtime-fast amx / runtime-fast           n=14 median 1.234 HL 1.244 [95% lower 1.173, upper 1.305] p(>1) 0.0003052 (Holm 0.001221) p(<1) 0.9998 wins 13/14 -> significant gain
+decode: runtime-fast amx / runtime-fast            n=14 median 0.970 HL 0.968 [95% lower 0.894, upper 1.025] p(>1) 0.8662 (Holm 0.8662) p(<1) 0.1479 wins 6/14 -> NOT significant
+prefill: runtime-fast amx3 / runtime-fast          n=14 median 1.936 HL 1.931 [95% lower 1.840, upper 2.023] p(>1) 6.104e-05 (Holm 0.0003662) p(<1) 1 wins 14/14 -> significant gain
+decode: runtime-fast amx3 / runtime-fast           n=14 median 1.024 HL 1.018 [95% lower 0.974, upper 1.063] p(>1) 0.3129 (Holm 0.6257) p(<1) 0.7085 wins 9/14 -> NOT significant

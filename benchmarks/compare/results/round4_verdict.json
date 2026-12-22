@@ -1,0 +1,22 @@
+{
+ "hypotheses": {
+  "prefill vs llama.cpp": {
+   "status": "EARLY PASS",
+   "stage": 1
+  },
+  "decode vs llama.cpp": {
+   "status": "EARLY PASS",
+   "stage": 1
+  },
+  "prefill vs candle": {
+   "status": "EARLY PASS",
+   "stage": 1
+  },
+  "decode vs candle": {
+   "status": "EARLY PASS",
+   "stage": 1
+  }
+ },
+ "verdict": "PASS",
+ "notes": []
+}

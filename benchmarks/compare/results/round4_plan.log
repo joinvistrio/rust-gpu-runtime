@@ -1,0 +1,67 @@
+screening: ['results/round4_screen.json'], ours = runtime-fast, 14 rounds
+
+prefill vs llama.cpp: screening medians (best first)
+  * llama.cpp-mkl kv=f16 fa=on mkl-nodynamic        1620.0
+    llama.cpp-mkl kv=f16 fa=on nommap               1591.1
+    llama.cpp-mkl kv=f16 fa=on nommap thp           1587.9
+    llama.cpp-mkl kv=f16 fa=on nommap thp bind      1581.5
+    llama.cpp-mkl kv=f16 fa=on active bind          1568.3
+    llama.cpp-mkl kv=f16 fa=on bind                 1557.7
+    llama.cpp kv=f16 fa=on bind                     1542.0
+    llama.cpp-mkl kv=f16 fa=on                      1526.9
+    llama.cpp kv=f16 fa=on                          1521.5
+    llama.cpp-mkl kv=f16 fa=on active               1516.6
+    llama.cpp kv=f16 fa=on active bind              1512.0
+    llama.cpp-mkl kv=f16 fa=on iomp                 1510.4
+    llama.cpp-mkl kv=f32 fa=off nommap              1342.7
+    llama.cpp-mkl kv=f32 fa=off bind                1319.9
+    llama.cpp-mkl kv=f32 fa=off                     1309.8
+    llama.cpp-mkl kv=f32 fa=off active              1302.7
+    llama.cpp kv=f32 fa=off bind                    1297.1
+    llama.cpp kv=f32 fa=off                         1294.4
+    llama.cpp kv=f16 fa=off                         1268.2
+  early test vs all 19 configs: max p 6.104e-05 (llama.cpp-mkl kv=f16 fa=on mkl-nodynamic), min win 1.00 -> EARLY PASS
+
+decode vs llama.cpp: screening medians (best first)
+  * llama.cpp-mkl kv=f16 fa=on nommap thp             93.3
+    llama.cpp-mkl kv=f16 fa=on nommap thp bind        93.3
+    llama.cpp-mkl kv=f16 fa=on nommap                 93.2
+    llama.cpp-mkl kv=f32 fa=off nommap                92.3
+    llama.cpp-mkl kv=f16 fa=on iomp                   92.1
+    llama.cpp kv=f16 fa=on                            91.7
+    llama.cpp kv=f32 fa=off                           90.6
+    llama.cpp-mkl kv=f16 fa=on mkl-nodynamic          90.6
+    llama.cpp-mkl kv=f16 fa=on                        90.3
+    llama.cpp-mkl kv=f16 fa=on bind                   90.1
+    llama.cpp-mkl kv=f16 fa=on active                 89.9
+    llama.cpp-mkl kv=f16 fa=on active bind            89.6
+    llama.cpp-mkl kv=f32 fa=off                       88.4
+    llama.cpp kv=f16 fa=on active bind                88.2
+    llama.cpp kv=f32 fa=off bind                      88.0
+    llama.cpp-mkl kv=f32 fa=off active                87.9
+    llama.cpp kv=f16 fa=off                           87.8
+    llama.cpp kv=f16 fa=on bind                       86.9
+    llama.cpp-mkl kv=f32 fa=off bind                  85.6
+  early test vs all 19 configs: max p 6.104e-05 (llama.cpp-mkl kv=f16 fa=on nommap thp), min win 1.00 -> EARLY PASS
+
+prefill vs candle: screening medians (best first)
+  * candle mkl pool1 thp                            1229.3
+    candle mkl pool1                                1197.3
+    candle mkl                                       958.2
+    candle mkl KMP_BLOCKTIME=0                       889.2
+    candle mkl no-pretranspose                       886.2
+    candle default                                   523.8
+  early test vs all 6 configs: max p 6.104e-05 (candle mkl pool1 thp), min win 1.00 -> EARLY PASS
+
+decode vs candle: screening medians (best first)
+  * candle mkl pool1 thp                              77.7
+    candle mkl pool1                                  76.2
+    candle mkl no-pretranspose                        75.4
+    candle mkl                                        74.7
+    candle mkl KMP_BLOCKTIME=0                        39.4
+    candle default                                    25.6
+  early test vs all 6 configs: max p 6.104e-05 (candle mkl pool1 thp), min win 1.00 -> EARLY PASS
+
+design SD of paired log ratios: 0.130 (max of 0.13 and the 75th percentile over the candidates' screening pairs)
+every hypothesis decided early; no confirmation run needed
+plan written to results/round4_plan.json
