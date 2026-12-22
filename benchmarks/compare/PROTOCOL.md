@@ -24,6 +24,25 @@ synthetic artifact produced by `tools/bench_model.py` and is measured the same w
 - prefill tok/s = 128 / prefill seconds; decode tok/s = 128 / total decode seconds.
 - Report the median over repetitions, plus all samples.
 
+### Order of the configurations (`run_all.py`, since round 4)
+Rounds 1 to 3 rotated a fixed list by one position per round, so every configuration always
+ran directly after the same neighbour, and any carry-over between runs was confounded with
+the configuration. `run_all.py` now draws the orders from a randomized Williams design
+(`--seed`, default 1): each block of n rounds (n = number of configurations) is a Latin
+square, so every configuration sits in every slot once, as under the rotation; and over n
+rounds (n even) or 2n rounds (n odd) every configuration directly follows every other one
+equally often. In a run shorter than that the predecessors are balanced only on average.
+The balance STATS.md relies on (R a multiple of n) is kept, and nothing in STATS.md or
+`stats.py` changes. The output JSON records `order` (`design`, `seed`, and the order of each
+round), and each run its `_round`, `_slot` and `_env` (the environment the configuration sets).
+
+### Variants of ours
+Configurations whose name starts with `runtime-fast` are ours and never competitors
+(`stats.py` excludes them). `runtime-fast` is the default and the one under test;
+`runtime-fast amx` sets `RGR_FAST_AMX=1`; `runtime-fast r3` exists only with
+`--ours-old BINARY` and runs that older binary in the same rounds. `run_all.py` removes
+`RGR_FAST_*` variables inherited from the caller's shell, so only a configuration sets them.
+
 ## Output (one JSON object on stdout)
 ```
 {"engine": "...", "config": {...}, "threads": 4,

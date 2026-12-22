@@ -15,7 +15,8 @@ Measures llama.cpp on the synthetic `tiny_decoder` artifacts exactly per
   call with logits for the last token only, 128 greedy single-token decode steps,
   1 warmup + 5 timed reps from an empty KV cache, JSON on stdout.
 - `build.sh [OUT]` - builds libllama if missing, then the harness
-  (default `$LLAMA_CPP_DIR/build/bin/rgr-bench`).
+  (default `$LLAMA_BUILD_DIR/bin/rgr-bench`, with `LLAMA_BUILD_DIR` defaulting to
+  `$LLAMA_CPP_DIR/build`). `LLAMA_TAG` is appended to the recorded build id.
 - `check.py MODEL_DIR LOGITS.f32 [--generated ids]` - FP64 NumPy forward (same math
   as `tools/reference_oracle.py`) vs the `--dump-logits` output; optionally checks
   the greedy continuation.
@@ -44,7 +45,13 @@ python3 benchmarks/compare/llamacpp/check.py /home/claude/bench-models/s /tmp/s.
 Options: `--kv f16|f32` (K and V cache type, default f16), `--fa on|off|auto`
 (default off), `--threads N` (default 4), `--prompt/--gen/--reps`, `--ctx N`
 (default prompt+gen = 256), `--ubatch N` (default max(512, prompt); llama.cpp
-clamps n_batch/n_ubatch to n_ctx), `--verbose` (llama.cpp logs on stderr).
+clamps n_batch/n_ubatch to n_ctx), `--verbose` (llama.cpp logs on stderr),
+`--load-mode auto|none|mmap|mlock|mmap+mlock|dio` (`llama_model_params.load_mode`,
+default auto = llama.cpp's default; `none` reads the weights into an anonymous buffer),
+and `--poll 0..100`, `--prio -1..3`, `--strict-cpu`, each of which attaches a persistent
+ggml threadpool with that parameter, as `llama-cli` does (default: none attached; ggml
+then uses the libgomp team in OpenMP builds). A build with `GGML_OPENMP=OFF` needs one of
+these three, because without an attached pool ggml creates its threads for every graph.
 All are recorded in the JSON `config`.
 
 ## Timing details
@@ -89,15 +96,22 @@ Raw JSON: `/home/claude/competitors/results/m_*_passive.json`.
 ## Second build: BLAS backend with Intel MKL (evaluator, 2026-12-21)
 A legitimate llama.cpp configuration: `GGML_BLAS=ON` routes F32 `mul_mat` with batch
 >= 32 (i.e. prefill) to MKL `sgemm`; decode (batch 1) stays in ggml's CPU kernels.
-MKL 2024.2.2 static libraries come from the PyPI wheels `mkl-static`/`mkl-include`
-(unpacked in `/home/claude/competitors/mkl/root`). The GNU-OpenMP threading layer
+MKL 2024.2.2 static libraries come from the PyPI wheels `mkl-static` 2024.2.2 and
+`mkl-include` 2024.2.2, and Intel OpenMP from `intel-openmp` **2024.2.3** (the paths here,
+in `run_all.py` and in `../candle/run.sh` contain that version), all unpacked in
+`/home/claude/competitors/mkl/root`. Two MKLROOT trees are assembled from them:
+`mklroot-full` for this build, where symlinked directories are fine because CMake gets
+explicit paths, and `mklroot` for candle, whose `include` must be a **real directory**:
+`intel-mkl-src` does not follow directory symlinks, does not find `mkl.h`, and the link fails
+(`../candle/run.sh mklroot` makes it). The GNU-OpenMP threading layer
 (`mkl_gnu_thread`, `mkl_gf_lp64`) is used so MKL shares libgomp with ggml's OpenMP
 threadpool (no second OpenMP runtime in the process). `FindBLAS` does not locate the
 wheel layout, so the libraries are passed explicitly.
 ```
 M=/home/claude/competitors/mkl
+(cd /home/claude/rust-gpu-runtime/benchmarks/compare/candle && ./run.sh mklroot)   # $M/mklroot, used by candle
 mkdir -p $M/mklroot-full/lib
-ln -sfn $M/mklroot/include $M/mklroot-full/include
+ln -sfn $M/root/mkl_include-2024.2.2.data/data/include $M/mklroot-full/include
 ln -sfn $M/root/mkl_static-2024.2.2.data/data/lib $M/mklroot-full/lib/intel64
 LIB=$M/mklroot-full/lib/intel64
 cd /home/claude/competitors/llama.cpp
@@ -109,21 +123,19 @@ MKLROOT=$M/mklroot-full cmake -S . -B build-mkl -G Ninja -DCMAKE_BUILD_TYPE=Rele
   -DBLAS_INCLUDE_DIRS=$M/mklroot-full/include
 cmake --build build-mkl -j4 --target llama
 # harness against the MKL build
-L=/home/claude/competitors/llama.cpp
-g++ -std=c++17 -O3 -march=native -DLLAMA_COMMIT_STR="\"6a72ead8115d+blas-mkl\"" -I$L/include -I$L/ggml/include \
-  benchmarks/compare/llamacpp/bench.cpp -o $L/build-mkl/bin/rgr-bench \
-  -L$L/build-mkl/bin -lllama -lggml -lggml-base -Wl,-rpath,$L/build-mkl/bin
+LLAMA_BUILD_DIR=$PWD/build-mkl LLAMA_TAG=+blas-mkl \
+  /home/claude/rust-gpu-runtime/benchmarks/compare/llamacpp/build.sh
 ```
 `--verbose` shows `backend_ptrs.size() = 2` (CPU + BLAS). Accuracy (model m): KV f32 / FA
 off max|err| 3.7e-6 (tier f32 PASS), KV f16 or FA on 6.4e-4 to 6.7e-4 (tier f16kv);
 32/32 greedy tokens match the oracle in every configuration.
 
-### Knobs variant (`rgr-bench-knobs`)
-`/home/claude/competitors/llama-variants/bench_knobs.cpp` is `bench.cpp` plus one option,
-`--load-mode auto|none|mmap|mlock|mmap+mlock|dio` (sets `llama_model_params.load_mode`;
-`none` = read weights into an anonymous buffer instead of mmap), recorded as
-`config.load_mode`. Built for both builds as `build{,-mkl}/bin/rgr-bench-knobs` with the
-same g++ line. Other knobs tried (all through env or existing flags): `OMP_WAIT_POLICY=ACTIVE`,
+### Load mode (formerly `rgr-bench-knobs`)
+Rounds 1 to 3 measured the `nommap` configurations with a separate binary,
+`rgr-bench-knobs`, whose source was not in the repository. `bench.cpp` now has that option
+itself (`--load-mode`, recorded as `config.load_mode`), so `run_all.py` runs the same
+`rgr-bench` for them. With the default `auto` nothing changes: logits are bit-identical to
+the round-3 binary's (model m, MKL build, KV f32 / FA off). Other knobs tried (all through env or existing flags): `OMP_WAIT_POLICY=ACTIVE`,
 `OMP_PROC_BIND=close OMP_PLACES=cores`, `--ubatch 128`, KV f16/f32, FA on/off. Screening
 (2 interleaved rounds, `/home/claude/competitors/eval/screen1.json`): none changes
 prefill or decode by more than the run-to-run noise (about +-10 % on this VM) except FA on

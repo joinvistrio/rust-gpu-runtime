@@ -14,15 +14,19 @@
 // Build: see README.md. Usage:
 //   bench MODEL.gguf [--threads 4] [--kv f16|f32] [--fa on|off|auto]
 //         [--prompt 128] [--gen 128] [--reps 5] [--ctx N] [--ubatch N]
+//         [--load-mode auto|none|mmap|mlock|mmap+mlock|dio]
+//         [--poll 0..100] [--prio -1..3] [--strict-cpu]
 //         [--dump-logits FILE] [--verbose]
 
 #include "llama.h"
+#include "ggml-cpu.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -44,6 +48,13 @@ struct Options {
     int reps = 5;
     int ctx = 0;     // 0 = prompt + gen
     int ubatch = 0;  // 0 = max(512, prompt)
+    std::string load_mode = "auto";  // llama_model_params.load_mode (auto = llama.cpp's default)
+    // Any of these attaches a persistent ggml threadpool, as llama-cli and llama-bench do. By
+    // default none is attached and ggml creates its own per graph (OpenMP builds: a libgomp team).
+    int poll = -1;  // -1 = ggml default
+    int prio = 0;
+    bool strict_cpu = false;
+    bool threadpool = false;
     std::string dump_logits;
     bool verbose = false;
 };
@@ -51,7 +62,8 @@ struct Options {
 [[noreturn]] void usage(const char * argv0) {
     std::fprintf(stderr,
                  "usage: %s MODEL.gguf [--threads N] [--kv f16|f32] [--fa on|off|auto] [--prompt N] [--gen N]\n"
-                 "          [--reps N] [--ctx N] [--ubatch N] [--dump-logits FILE] [--verbose]\n",
+                 "          [--reps N] [--ctx N] [--ubatch N] [--load-mode auto|none|mmap|mlock|mmap+mlock|dio]\n"
+                 "          [--poll 0..100] [--prio -1..3] [--strict-cpu] [--dump-logits FILE] [--verbose]\n",
                  argv0);
     std::exit(2);
 }
@@ -72,6 +84,10 @@ Options parse(int argc, char ** argv) {
         else if (a == "--reps") o.reps = std::atoi(next().c_str());
         else if (a == "--ctx") o.ctx = std::atoi(next().c_str());
         else if (a == "--ubatch") o.ubatch = std::atoi(next().c_str());
+        else if (a == "--load-mode") o.load_mode = next();
+        else if (a == "--poll") { o.poll = std::atoi(next().c_str()); o.threadpool = true; }
+        else if (a == "--prio") { o.prio = std::atoi(next().c_str()); o.threadpool = true; }
+        else if (a == "--strict-cpu") { o.strict_cpu = true; o.threadpool = true; }
         else if (a == "--dump-logits") o.dump_logits = next();
         else if (a == "--verbose") o.verbose = true;
         else if (!a.empty() && a[0] == '-') usage(argv[0]);
@@ -80,6 +96,9 @@ Options parse(int argc, char ** argv) {
     }
     if (o.model.empty() || o.prompt < 1 || o.gen < 0 || o.reps < 1 || o.threads < 1) usage(argv[0]);
     if (o.kv != "f16" && o.kv != "f32") usage(argv[0]);
+    static const char * const load_modes[] = {"auto", "none", "mmap", "mlock", "mmap+mlock", "dio"};
+    if (std::find(std::begin(load_modes), std::end(load_modes), o.load_mode) == std::end(load_modes)) usage(argv[0]);
+    if (o.poll < -1 || o.poll > 100 || o.prio < -1 || o.prio > 3) usage(argv[0]);
     if (o.fa != "on" && o.fa != "off" && o.fa != "auto") usage(argv[0]);
     return o;
 }
@@ -184,6 +203,7 @@ int main(int argc, char ** argv) {
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
+    if (o.load_mode != "auto") mp.load_mode = llama_load_mode_from_str(o.load_mode.c_str());
     llama_model * model = llama_model_load_from_file(o.model.c_str(), mp);
     if (!model) fail("failed to load model");
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
@@ -210,6 +230,20 @@ int main(int argc, char ** argv) {
     llama_context * ctx = llama_init_from_model(model, cp);
     if (!ctx) fail("failed to create context");
 
+    ggml_threadpool * pool = nullptr;
+    if (o.threadpool) {
+        ggml_threadpool_params tp = ggml_threadpool_params_default(o.threads);
+        if (o.poll >= 0) tp.poll = (uint32_t) o.poll;
+        tp.prio = (ggml_sched_priority) o.prio;
+        tp.strict_cpu = o.strict_cpu;
+        if (o.strict_cpu) {
+            for (int i = 0; i < o.threads; ++i) tp.cpumask[i] = true;
+        }
+        pool = ggml_threadpool_new(&tp);
+        if (!pool) fail("failed to create threadpool");
+        llama_attach_threadpool(ctx, pool, pool);
+    }
+
     // Warmup (untimed), keeping its logits for --dump-logits.
     RunResult warm = run_once(ctx, o, n_vocab, true);
 
@@ -235,11 +269,15 @@ int main(int argc, char ** argv) {
 
     auto env_or = [](const char * k) { const char * v = std::getenv(k); return std::string(v ? v : ""); };
     const std::string omp_wait = env_or("OMP_WAIT_POLICY"), gomp_spin = env_or("GOMP_SPINCOUNT");
+    const std::string pool_desc = !o.threadpool ? "default"
+        : "poll=" + (o.poll < 0 ? std::string("default") : std::to_string(o.poll)) + " prio=" + std::to_string(o.prio) +
+          (o.strict_cpu ? " strict" : "");
     const char * fa_used = o.fa == "on" ? "on" : o.fa == "off" ? "off" : "auto";
     std::printf("{\"engine\": \"llama.cpp\", \"config\": {\"model\": \"%s\", \"weights\": \"f32\", \"kv_cache_type\": \"%s\", "
-                "\"flash_attn\": \"%s\", \"n_ctx\": %u, \"n_batch\": %u, \"n_ubatch\": %u, \"prompt_tokens\": %d, "
+                "\"flash_attn\": \"%s\", \"n_ctx\": %u, \"n_batch\": %u, \"n_ubatch\": %u, \"load_mode\": \"%s\", \"threadpool\": \"%s\", \"prompt_tokens\": %d, "
                 "\"decode_tokens\": %d, \"OMP_WAIT_POLICY\": \"%s\", \"GOMP_SPINCOUNT\": \"%s\", \"build\": \"%s\", \"system_info\": \"%s\"}, \"threads\": %d, ",
                 o.model.c_str(), o.kv.c_str(), fa_used, llama_n_ctx(ctx), llama_n_batch(ctx), llama_n_ubatch(ctx),
+                o.load_mode.c_str(), pool_desc.c_str(),
                 o.prompt, o.gen, omp_wait.c_str(), gomp_spin.c_str(), LLAMA_COMMIT_STR, llama_print_system_info(), o.threads);
     std::printf("\"prefill_tok_s\": %s, \"decode_tok_s\": %s, \"median_prefill_tok_s\": %.3f, \"median_decode_tok_s\": %.3f, ",
                 json_array(prefill).c_str(), json_array(decode).c_str(), median(prefill), median(decode));
@@ -248,6 +286,7 @@ int main(int argc, char ** argv) {
     std::printf("]}\n");
 
     llama_free(ctx);
+    if (pool) ggml_threadpool_free(pool);
     llama_model_free(model);
     llama_backend_free();
     return 0;
