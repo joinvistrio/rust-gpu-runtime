@@ -155,17 +155,18 @@ fn add(a: &mut Profile, b: &Profile) {
     a.silu_ns += b.silu_ns;
     a.rope_kv_cpu_ns += b.rope_kv_cpu_ns;
     a.attention_cpu_ns += b.attention_cpu_ns;
+    a.tail_ns += b.tail_ns;
 }
 
 fn print_profile(what: &str, p: &Profile, calls: f64) {
     let ms = |ns: u64| ns as f64 / 1e6 / calls;
-    let other = p
-        .total_ns
-        .saturating_sub(p.gemm_ns + p.attention_ns + p.lm_head_ns + p.norm_ns + p.silu_ns);
+    let other = p.total_ns.saturating_sub(
+        p.gemm_ns + p.attention_ns + p.lm_head_ns + p.norm_ns + p.silu_ns + p.tail_ns,
+    );
     let pct = |ns: u64| 100.0 * ns as f64 / p.total_ns.max(1) as f64;
     eprintln!(
         "profile {what}: total {:.3} ms | gemm {:.3} ({:.1}%) | attention {:.3} ({:.1}%) | \
-         lm_head {:.3} ({:.1}%) | norm {:.3} ({:.1}%) | silu {:.3} ({:.1}%) | other {:.3} ({:.1}%) \
+         lm_head {:.3} ({:.1}%) | norm {:.3} ({:.1}%) | silu {:.3} ({:.1}%) | tail {:.3} ({:.1}%) | other {:.3} ({:.1}%) \
          | attention cpu-sum: rope+kv {:.3}, attn {:.3}",
         ms(p.total_ns),
         ms(p.gemm_ns),
@@ -178,6 +179,8 @@ fn print_profile(what: &str, p: &Profile, calls: f64) {
         pct(p.norm_ns),
         ms(p.silu_ns),
         pct(p.silu_ns),
+        ms(p.tail_ns),
+        pct(p.tail_ns),
         ms(other),
         pct(other),
         ms(p.rope_kv_cpu_ns),
@@ -331,7 +334,8 @@ fn main() {
          \"prompt_len\": {}, \"gen\": {}, \"warmup\": {}, \"reps\": {}, \"dtype\": \"f32\", \
          \"kv_cache\": \"f32\", \"attention\": \"exact softmax, f32\", \"ops\": \"{simd}\", \
          \"hidden_size\": {}, \"num_layers\": {}, \"vocab_size\": {}, \
-\"last_layer_pruning\": {}, \"fused_gemm_epilogues\": {}, \"kv_cache_reuse\": \"warmup: fresh cache per run; timed \
+\"last_layer_pruning\": {}, \"fused_gemm_epilogues\": {}, \"prefill_tail\": \"{}\", \
+         \"decode_path\": \"{}\", \"barrier_prefetch_bytes\": {}, \"kv_cache_reuse\": \"warmup: fresh cache per run; timed \
          reps: one cache (pages committed at creation, untimed) reset between reps\"}}, \
          \"threads\": {}, \
          \"prefill_tok_s\": {}, \"decode_tok_s\": {}, \"median_prefill_tok_s\": {:.3}, \
@@ -346,6 +350,9 @@ fn main() {
         config.vocab_size,
         decoder.prunes_last_layer(),
         decoder.uses_fused_epilogues(),
+        decoder.prefill_tail_path(),
+        decoder.decode_path(),
+        decoder.decode_prefetch_bytes(),
         a.threads,
         json_floats(&prefill),
         json_floats(&decode),

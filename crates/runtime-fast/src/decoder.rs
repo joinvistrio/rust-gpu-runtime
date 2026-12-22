@@ -13,8 +13,10 @@
 //!
 //! Design:
 //! - All compute in F32. Weights are packed once: q/k/v fused into one
-//!   `[3h, h]` weight, gate/up fused into one `[2i, h]` weight, plus `o`,
-//!   `down` and `lm_head`.
+//!   `[3h, h]` weight with its outputs interleaved per head (the thread that
+//!   computes a head's q, k and v then runs its attention from its own L2;
+//!   the last layer keeps q apart, see pruning), gate/up fused into one
+//!   `[2i, h]` weight, plus `o`, `down` and `lm_head`.
 //! - Activations live in a preallocated scratch (sized for `CHUNK` tokens) that
 //!   is reused across calls; longer inputs are processed in chunks of `CHUNK`
 //!   tokens (later chunks attend to the earlier chunks' staged K/V).
@@ -45,9 +47,12 @@
 //! - Prefill last-layer pruning (`forward_last_*` only): the last layer
 //!   computes K/V for every token (they enter the cache), but q, attention,
 //!   o_proj, the residual and the FFN only for the last token, whose logits
-//!   are the only output. The cache contents are bit-identical to the
-//!   unpruned path; the last token's logits equal it up to F32 summation
-//!   order (its o/gate-up/down products use the m = 1 GEMV kernel instead of
+//!   are the only output. From q on this is one token's work, so it runs as
+//!   the decode step's gang job (`gang_step`; per-op dispatches with
+//!   `RGR_FAST_DECODE=0`, same results bit for bit). The cache contents are
+//!   bit-identical to the unpruned path; the last token's logits equal it up
+//!   to F32 summation order (its q/o/gate-up/down products use the m = 1
+//!   GEMV kernel instead of
 //!   the m = 128 GEMM tile). `RGR_FAST_PRUNE=0` disables pruning (A/B).
 use crate::{
     gemm::{gemv, matmul_t, matmul_t_acc, matmul_t_swiglu, PackedWeight},
@@ -83,10 +88,65 @@ const PAR_ROWS: usize = 4;
 struct Layer {
     attn_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
+    /// q/k/v projections, outputs interleaved per head: row columns
+    /// `[q_0 k_0 v_0 | q_1 k_1 v_1 | ...]` (each `head_dim` wide), so the
+    /// thread that computes a contiguous range of columns has whole heads in
+    /// its cache for the attention that follows. In the last layer q is
+    /// separate (`q`) and this holds `[k_0 v_0 | k_1 v_1 | ...]`.
     qkv: PackedWeight,
+    /// The last layer's q projection (pruning needs it for one token only,
+    /// its K and V for every token).
+    q: Option<PackedWeight>,
     o: PackedWeight,
     gate_up: PackedWeight,
     down: PackedWeight,
+}
+
+/// Where one of q, k or v lives in the `qkv` scratch: row `t`, head `hd` is
+/// the `head_dim` floats from `off + t * stride + hd * pitch`.
+#[derive(Clone, Copy)]
+struct View {
+    off: usize,
+    stride: usize,
+    pitch: usize,
+}
+
+impl View {
+    #[inline]
+    fn at(&self, t: usize, hd: usize) -> usize {
+        self.off + t * self.stride + hd * self.pitch
+    }
+}
+
+impl Layer {
+    /// Work items (32-column panels) of the q/k/v projections.
+    fn proj_items(&self) -> usize {
+        self.q.as_ref().map_or(0, gemv::items) + gemv::items(&self.qkv)
+    }
+
+    /// The weight, panel and output column offset of projection item `j` for
+    /// one token whose outputs are laid out as `views(1, ..)`.
+    fn proj_item(&self, j: usize) -> (&PackedWeight, usize, usize) {
+        match &self.q {
+            Some(q) if j < gemv::items(q) => (q, j, 0),
+            Some(q) => (&self.qkv, j - gemv::items(q), q.n()),
+            None => (&self.qkv, j, 0),
+        }
+    }
+
+    /// Views of q, k and v in the `qkv` scratch holding `m` rows.
+    fn views(&self, m: usize, h: usize, dim: usize) -> [View; 3] {
+        let view = |off, stride, pitch| View { off, stride, pitch };
+        if self.q.is_some() {
+            [
+                view(0, h, dim),
+                view(m * h, 2 * h, 2 * dim),
+                view(m * h + dim, 2 * h, 2 * dim),
+            ]
+        } else {
+            [0, dim, 2 * dim].map(|off| view(off, 3 * h, 3 * dim))
+        }
+    }
 }
 
 /// Activation scratch for up to `cap` tokens.
@@ -153,10 +213,11 @@ const NORM: usize = 4;
 const SILU: usize = 5;
 const ROPE_CPU: usize = 6;
 const ATTN_CPU: usize = 7;
-const SLOTS: usize = 8;
+const TAIL: usize = 8;
+const SLOTS: usize = 9;
 
 /// Wall-clock time per decoder phase, accumulated while profiling is on.
-/// `total - gemm - attention - lm_head - norm - silu` is spent in residual
+/// `total - gemm - attention - lm_head - norm - silu - tail` is spent in residual
 /// adds, embedding copies, finiteness checks and dispatch.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Profile {
@@ -176,6 +237,9 @@ pub struct Profile {
     pub rope_kv_cpu_ns: u64,
     /// CPU time (summed over threads) of the attention part.
     pub attention_cpu_ns: u64,
+    /// Prefill tail (gang job): the last layer's q, K/V store, attention, o
+    /// and FFN for the last token, final norm and lm_head.
+    pub tail_ns: u64,
 }
 
 #[derive(Default)]
@@ -384,6 +448,8 @@ impl WorkRanges {
 enum Next<'a> {
     Nothing,
     Weight(&'a PackedWeight, bool),
+    /// The q/k/v projections of a layer.
+    Proj(&'a Layer),
 }
 
 /// Panel width of the packed weights.
@@ -520,22 +586,44 @@ impl FastDecoder {
         let cat = |names: &[String]| -> Vec<f32> {
             names.iter().flat_map(|n| get(n).iter().copied()).collect()
         };
+        let dim = h / c.num_heads;
+        // Per-head interleaving of row-major `[h, h]` projections.
+        let interleave = |names: &[String]| -> Vec<f32> {
+            let parts: Vec<&Vec<f32>> = names.iter().map(|n| get(n)).collect();
+            (0..c.num_heads)
+                .flat_map(|hd| {
+                    parts
+                        .iter()
+                        .map(move |p| &p[hd * dim * h..(hd + 1) * dim * h])
+                })
+                .flatten()
+                .copied()
+                .collect()
+        };
         let layers = (0..c.num_layers)
             .map(|l| {
                 let name = |n: &str| format!("layers.{l}.{n}.weight");
-                let qkv = cat(&[name("q_proj"), name("k_proj"), name("v_proj")]);
+                let [q, k, v] = ["q_proj", "k_proj", "v_proj"].map(name);
+                let (q, qkv) = if l + 1 == c.num_layers {
+                    (
+                        Some(PackedWeight::new(get(&q), h, h)),
+                        PackedWeight::new(&interleave(&[k, v]), 2 * h, h),
+                    )
+                } else {
+                    (None, PackedWeight::new(&interleave(&[q, k, v]), 3 * h, h))
+                };
                 let gate_up = cat(&[name("gate_proj"), name("up_proj")]);
                 Layer {
                     attn_norm: get(&name("attention_norm")).clone(),
                     ffn_norm: get(&name("ffn_norm")).clone(),
-                    qkv: PackedWeight::new(&qkv, 3 * h, h),
+                    qkv,
+                    q,
                     o: PackedWeight::new(get(&name("o_proj")), h, h),
                     gate_up: PackedWeight::new(&gate_up, 2 * i, h),
                     down: PackedWeight::new(get(&name("down_proj")), h, i),
                 }
             })
             .collect();
-        let dim = h / c.num_heads;
         let seq = c.max_sequence_length;
         let mut cos2 = Vec::with_capacity(seq * dim);
         let mut sin2 = Vec::with_capacity(seq * dim);
@@ -622,8 +710,27 @@ impl FastDecoder {
         self.fused = fused;
     }
 
+    /// Name of the prefill path a pruned `forward_last_*` call of several
+    /// tokens takes for the last layer's one-token tail: `gang` (one job,
+    /// see `gang_step`), `per-op`, or `none` when pruning is off.
+    pub fn prefill_tail_path(&self) -> &'static str {
+        match (self.prune, self.fused && self.gang_decode) {
+            (false, _) => "none",
+            (true, true) => "gang",
+            (true, false) => "per-op",
+        }
+    }
+
+    /// Name of the decode-step path: `gang` (one job per token) or `per-op`.
+    pub fn decode_path(&self) -> &'static str {
+        if self.gang_decode {
+            "gang"
+        } else {
+            "per-op"
+        }
+    }
+
     /// Bytes a decode thread prefetches while waiting at a barrier.
-    #[doc(hidden)]
     pub fn decode_prefetch_bytes(&self) -> usize {
         self.decode_pf
     }
@@ -787,14 +894,19 @@ impl FastDecoder {
                 Output::Last(_) if last_chunk && self.prune => 1,
                 _ => m,
             };
-            finite &= self.forward_chunk(
-                s,
-                &tokens[start..start + m],
-                positions[start],
-                cache.len + start,
-                cache,
-                keep,
-            );
+            let toks = &tokens[start..start + m];
+            let (pos, slot) = (positions[start], cache.len + start);
+            finite &= self.forward_chunk(s, toks, pos, slot, cache, keep);
+            if self.gang_tail(m, keep) {
+                if let Output::Last(out) = &mut output {
+                    // `forward_chunk` stopped after the last layer's K/V
+                    // projections: finish the last token as one gang job.
+                    finite &= self.prof.time(TAIL, || {
+                        self.gang_step(s, Start::Tail(m), pos, slot, cache, out)
+                    });
+                }
+                break;
+            }
             let x = &s.x[..m * h];
             match &mut output {
                 Output::All(out) => {
@@ -837,6 +949,13 @@ impl FastDecoder {
         Ok(())
     }
 
+    /// True when `forward_chunk(m tokens, keep)` leaves the last layer from
+    /// its q projection on (one token's work, all of it GEMVs bound by
+    /// memory bandwidth) to a gang job (`gang_step` with `Start::Tail`).
+    fn gang_tail(&self, m: usize, keep: usize) -> bool {
+        m > 1 && keep < m && self.fused && self.gang_decode
+    }
+
     fn mm(&self, a: &[f32], m: usize, k: usize, w: &PackedWeight, out: &mut [f32]) {
         self.prof
             .time(GEMM, || matmul_t(a, m, k, w, out, &self.pool));
@@ -865,6 +984,7 @@ impl FastDecoder {
             silu_ns: t(SILU),
             rope_kv_cpu_ns: t(ROPE_CPU),
             attention_cpu_ns: t(ATTN_CPU),
+            tail_ns: t(TAIL),
         }
     }
 
@@ -886,66 +1006,119 @@ impl FastDecoder {
 
     /// One decode token (`m == 1`): per head (one pool task each) RoPE, K/V
     /// store at `slot0` and attention over `slot0 + 1` positions.
-    fn decode_attention(&self, s: &mut Scratch, pos0: usize, slot0: usize, kc: Ptr, vc: Ptr) {
+    fn decode_attention(
+        &self,
+        s: &mut Scratch,
+        views: [View; 3],
+        pos0: usize,
+        slot0: usize,
+        kc: Ptr,
+        vc: Ptr,
+    ) {
         let c = &self.config;
-        let (h, heads) = (c.hidden_size, c.num_heads);
-        let dim = h / heads;
+        let heads = c.num_heads;
+        let dim = c.hidden_size / heads;
         let seq = c.max_sequence_length;
         let khead = self.khead;
-        let scale = (1.0 / (dim as f64).sqrt()) as f32;
+        let sc_len = QBLOCK * seq;
         let qkv = Ptr(s.qkv.as_mut_ptr());
         let attn = Ptr(s.attn.as_mut_ptr());
         let scores = Ptr(s.scores.as_mut_ptr());
         let kbuf = Ptr(s.kbuf.as_mut_ptr());
-        let (cs, sn) = (
-            &self.cos2[pos0 * dim..(pos0 + 1) * dim],
-            &self.sin2[pos0 * dim..(pos0 + 1) * dim],
-        );
-        let prof = &self.prof;
-        let task = |hd: usize| {
-            let t0 = prof.start();
-            // SAFETY: head `hd` owns columns `hd*dim..` of q/k/v/attn, its own
-            // K/V cache planes, scores and kbuf rows; `slot0 < seq`.
-            let kt = unsafe { kc.slice(hd * khead, khead) };
-            let vh = unsafe { vc.slice(hd * seq * dim, seq * dim) };
-            let sc = unsafe { scores.slice(hd * QBLOCK * seq, seq) };
-            let kb = unsafe { kbuf.slice(hd * dim, dim) };
-            let q = unsafe { qkv.slice(hd * dim, dim) };
-            ops::rope_inplace(q, cs, sn, scale);
-            ops::rope_into(unsafe { qkv.slice_ref(h + hd * dim, dim) }, cs, sn, 1.0, kb);
-            ops::store_keys(kb, 1, dim, kt, slot0);
-            vh[slot0 * dim..(slot0 + 1) * dim]
-                .copy_from_slice(unsafe { qkv.slice_ref(2 * h + hd * dim, dim) });
-            let t1 = prof.start();
-            let out = unsafe { attn.slice(hd * dim, dim) };
-            ops::attention_row(q, kt, vh, slot0 + 1, sc, out);
-            if let (Some(a), Some(b)) = (t0, t1) {
-                prof.ns[ROPE_CPU].fetch_add((b - a).as_nanos() as u64, Ordering::Relaxed);
-                prof.add(ATTN_CPU, b);
+        // (Nonfinite K/V entries are found by the caller's checks of the
+        // final hidden state and logits on this path.)
+        self.pool.parallel_for(heads, |hd| {
+            // SAFETY: head `hd` owns its q/k/v/attn columns, its K/V cache
+            // planes, scores and kbuf rows; `slot0 < seq`.
+            unsafe {
+                self.last_token_head(
+                    hd,
+                    1,
+                    views,
+                    pos0,
+                    slot0,
+                    qkv,
+                    kc.slice(hd * khead, khead),
+                    vc.slice(hd * seq * dim, seq * dim),
+                    scores.slice(hd * sc_len, sc_len),
+                    kbuf.slice(hd * dim, dim),
+                    attn.slice(hd * dim, dim),
+                );
             }
-        };
-        if self.pool.threads() > 1 && heads > 1 {
-            self.pool.parallel_for(heads, task);
-        } else {
-            (0..heads).for_each(task);
-        }
+        });
     }
 
-    /// One head of a decode token: RoPE of q (in place, scaled) and k (into
-    /// `kb`), K/V store at `slot`, then attention over `slot + 1` positions
-    /// into `out`. Returns false if the new K or V entry is not finite.
+    /// Stores head `hd`'s keys (rotated) and values of `m` tokens at
+    /// positions `pos0..`, cache slots `slot0..`; with `check`, returns
+    /// false if one of the stored entries is not finite.
     ///
     /// # Safety
-    /// `qkv` points to the token's `[q | k | v]` row; head `hd`'s columns of
-    /// it, `out` (`dim` floats), `kb` (`dim`), `sc` (`>= slot + 1`) and the
-    /// head's K/V planes `kt` / `vh` are accessed by no other thread
-    /// meanwhile; `slot < max_seq`.
+    /// The k and v columns of head `hd` (see `views`) in the `m` rows at
+    /// `qkv` are initialized and written by no thread meanwhile; `kt` / `vh`
+    /// are the head's K/V planes; `slot0 + m <= max_seq`.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn decode_head(
+    unsafe fn store_head(
         &self,
         hd: usize,
-        pos: usize,
-        slot: usize,
+        m: usize,
+        views: [View; 3],
+        pos0: usize,
+        slot0: usize,
+        qkv: Ptr,
+        kt: &mut [f32],
+        vh: &mut [f32],
+        check: bool,
+    ) -> bool {
+        let c = &self.config;
+        let dim = c.hidden_size / c.num_heads;
+        let [_, kv, vv] = views;
+        // SAFETY: only head `hd`'s k columns are read, row by row through a
+        // raw pointer, so no reference spans other heads' q columns, which
+        // their tasks may rotate in place meanwhile (caller contract).
+        unsafe {
+            ops::rope_store_keys_raw(
+                qkv.p().add(kv.at(0, hd)),
+                kv.stride,
+                m,
+                dim,
+                &self.cos_t,
+                &self.sin_t,
+                c.max_sequence_length,
+                pos0,
+                kt,
+                slot0,
+            )
+        };
+        let vals = &mut vh[slot0 * dim..(slot0 + m) * dim];
+        for (t, o) in vals.chunks_exact_mut(dim).enumerate() {
+            // SAFETY: head `hd`'s v columns of row `t` (caller contract).
+            o.copy_from_slice(unsafe { qkv.slice_ref(vv.at(t, hd), dim) });
+        }
+        !check
+            || (ops::all_finite(vals)
+                && (0..m)
+                    .all(|t| (0..dim).all(|d| kt[ops::key_index(slot0 + t, d, dim)].is_finite())))
+    }
+
+    /// One head of the last of `m` new tokens (`m == 1`: a decode token) at
+    /// positions `pos0..`, cache slots `slot0..`: RoPE and K/V store of all
+    /// `m`, then q RoPE (in place, scaled) and attention of the last one over
+    /// `slot0 + m` positions into `out`. `kb` is a scratch row. Returns false
+    /// if a new K or V entry is not finite.
+    ///
+    /// # Safety
+    /// `qkv` holds the `m` rows' q/k/v laid out as `views`; head `hd`'s
+    /// columns of them, `out` (`dim` floats), `kb` (`dim`), `sc`
+    /// (`>= slot0 + m`) and the head's K/V planes `kt` / `vh` are accessed
+    /// by no other thread meanwhile; `slot0 + m <= max_seq`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn last_token_head(
+        &self,
+        hd: usize,
+        m: usize,
+        views: [View; 3],
+        pos0: usize,
+        slot0: usize,
         qkv: Ptr,
         kt: &mut [f32],
         vh: &mut [f32],
@@ -954,27 +1127,39 @@ impl FastDecoder {
         out: &mut [f32],
     ) -> bool {
         let c = &self.config;
-        let h = c.hidden_size;
-        let dim = h / c.num_heads;
+        let dim = c.hidden_size / c.num_heads;
         let scale = (1.0 / (dim as f64).sqrt()) as f32;
+        let (pos, slot) = (pos0 + m - 1, slot0 + m - 1);
         let (cs, sn) = (
             &self.cos2[pos * dim..(pos + 1) * dim],
             &self.sin2[pos * dim..(pos + 1) * dim],
         );
-        // SAFETY: head `hd`'s q, k and v columns (caller contract).
-        let (q, k, v) = unsafe {
-            (
-                qkv.slice(hd * dim, dim),
-                qkv.slice_ref(h + hd * dim, dim),
-                qkv.slice_ref(2 * h + hd * dim, dim),
-            )
-        };
+        // SAFETY: head `hd`'s columns (caller contract).
+        let q = unsafe { qkv.slice(views[0].at(m - 1, hd), dim) };
         ops::rope_inplace(q, cs, sn, scale);
-        ops::rope_into(k, cs, sn, 1.0, kb);
-        ops::store_keys(kb, 1, dim, kt, slot);
-        vh[slot * dim..(slot + 1) * dim].copy_from_slice(v);
-        let ok = ops::all_finite(kb) && ops::all_finite(v);
-        ops::attention_row(q, kt, vh, slot + 1, sc, out);
+        let ok = if m == 1 {
+            // SAFETY: as above.
+            let (k, v) = unsafe {
+                (
+                    qkv.slice_ref(views[1].at(0, hd), dim),
+                    qkv.slice_ref(views[2].at(0, hd), dim),
+                )
+            };
+            ops::rope_into(k, cs, sn, 1.0, kb);
+            ops::store_keys(kb, 1, dim, kt, slot);
+            vh[slot * dim..(slot + 1) * dim].copy_from_slice(v);
+            ops::all_finite(kb) && ops::all_finite(v)
+        } else {
+            // SAFETY: forwarded caller contract.
+            unsafe { self.store_head(hd, m, views, pos0, slot0, qkv, kt, vh, true) }
+        };
+        if m == 1 {
+            ops::attention_row(q, kt, vh, slot + 1, sc, out);
+        } else {
+            // The kernel (and so the summation order) this query has in
+            // `prefill_attention`.
+            ops::attention_block(&[q], kt, vh, slot + 1, sc, slot + 1, &mut [out]);
+        }
         ok
     }
 
@@ -1009,6 +1194,26 @@ impl FastDecoder {
         cache: &mut FastKvCache,
         logits: &mut [f32],
     ) -> bool {
+        let (tok, h) = (tok as usize, self.config.hidden_size);
+        let emb = &self.embedding[tok * h..(tok + 1) * h];
+        self.gang_step(s, Start::Token(emb), pos, slot, cache, logits)
+    }
+
+    /// The gang job of `decode_step` (`Start::Token`), or of the end of a
+    /// pruned prefill (`Start::Tail(m)`): the last layer from its q
+    /// projection on for the last of `m` tokens at positions `pos0..`, cache
+    /// slots `slot0..`. For the tail, `s.x` holds the residual stream
+    /// entering the last layer (`m` rows) and `s.qkv` the `m` rows' K and V
+    /// projections; all `m` K/V entries are stored and checked here.
+    fn gang_step(
+        &self,
+        s: &mut Scratch,
+        start: Start<'_>,
+        pos0: usize,
+        slot0: usize,
+        cache: &mut FastKvCache,
+        logits: &mut [f32],
+    ) -> bool {
         let c = &self.config;
         let (h, i, heads, v) = (
             c.hidden_size,
@@ -1020,9 +1225,14 @@ impl FastDecoder {
         let seq = c.max_sequence_length;
         let eps = c.rms_norm_eps;
         let khead = self.khead;
-        let tok = tok as usize;
-        let emb = &self.embedding[tok * h..(tok + 1) * h];
-        let x = Ptr(s.x.as_mut_ptr());
+        let sc_len = QBLOCK * seq;
+        let (m, emb, l0) = match start {
+            Start::Token(emb) => (1, Some(emb), 0),
+            Start::Tail(m) => (m, None, self.layers.len() - 1),
+        };
+        assert!(m <= s.cap && slot0 + m <= seq && pos0 + m <= seq);
+        // The token's row of the residual stream.
+        let x = Ptr(s.x[(m - 1) * h..m * h].as_mut_ptr());
         let qkv = Ptr(s.qkv.as_mut_ptr());
         let attn = Ptr(s.attn.as_mut_ptr());
         let gu = Ptr(s.gu.as_mut_ptr());
@@ -1044,18 +1254,23 @@ impl FastDecoder {
         // panels (then a separate SiLU phase).
         let swiglu_items = gemv::swiglu_items(&self.layers[0].gate_up);
         let gu_items = swiglu_items.unwrap_or_else(|| gemv::items(&self.layers[0].gate_up));
-        let qkv_items = gemv::items(&self.layers[0].qkv);
+        let first_items = match (emb, &self.layers[l0].q) {
+            // The tail's K/V projections are done.
+            (None, Some(q)) => gemv::items(q),
+            _ => self.layers[l0].proj_items(),
+        };
         let nt0 = self.pool.threads();
         // Home ranges of the first phase, before the job starts.
-        work.reset(0, nt0, qkv_items);
+        work.reset(0, nt0, first_items);
 
         let body = |t: usize, team: &Team| {
             let nt = team.size();
             if nt != nt0 {
                 // Serial (nested) call: this thread owns every item.
-                work.set(0, 0, 0..qkv_items);
+                work.set(0, 0, 0..first_items);
             }
-            let mut stamp = (t == 0 && prof.on.load(Ordering::Relaxed)).then(Instant::now);
+            let mut stamp =
+                (t == 0 && emb.is_some() && prof.on.load(Ordering::Relaxed)).then(Instant::now);
             // Thread 0's wall time since the last lap goes to `slot`.
             let mut lap = |slot: usize| {
                 if let Some(st) = stamp.as_mut() {
@@ -1094,6 +1309,13 @@ impl FastDecoder {
                                 (gemv::panel_ptr(w, item + up), gemv::panel_bytes(w))
                             })
                         }
+                        Next::Proj(layer) => {
+                            let item = r.start + j;
+                            (item < r.end).then(|| {
+                                let (w, jp, _) = layer.proj_item(item);
+                                (gemv::panel_ptr(w, jp), gemv::panel_bytes(w))
+                            })
+                        }
                     }
                 };
                 // While waiting, prefetch those regions in order, `PF_STEP`
@@ -1119,24 +1341,29 @@ impl FastDecoder {
                 ph.set(ph.get() + 1);
             };
             let mut ok = true;
-            for (l, layer) in self.layers.iter().enumerate() {
+            for (l, layer) in self.layers.iter().enumerate().skip(l0) {
+                let views = layer.views(m, h, dim);
                 // SAFETY: layer `l`'s K and V planes lie inside the cache.
                 let kc = Ptr(unsafe { kv_base.p().add(l * layer_len) });
                 let vc = Ptr(unsafe { kc.p().add(k_len) });
                 // SAFETY: `x` is complete (previous barrier) and is not
-                // written before the barrier after the attention (layer 0
-                // reads the embedding row instead).
-                let src: &[f32] = if l == 0 {
-                    emb
-                } else {
-                    unsafe { x.slice_ref(0, h) }
+                // written before the barrier after the attention (layer 0 of
+                // a decode token reads the embedding row instead).
+                let src: &[f32] = match emb {
+                    Some(emb) if l == 0 => emb,
+                    _ => unsafe { x.slice_ref(0, h) },
                 };
                 ops::rmsnorm(src, &layer.attn_norm, eps, xn);
                 lap(NORM);
                 while let Some(jp) = next() {
                     // SAFETY: every panel's columns of the qkv row are
-                    // written by one item.
-                    unsafe { gemv::range(xn.as_ptr(), &layer.qkv, jp..jp + 1, qkv.p(), false) };
+                    // written by one item (the tail computes q only, into
+                    // the last of the `m` rows).
+                    let (w, jp, col) = layer.proj_item(jp);
+                    unsafe {
+                        let out = qkv.p().add(views[0].at(m - 1, 0) + col);
+                        gemv::range(xn.as_ptr(), w, jp..jp + 1, out, false)
+                    };
                 }
                 lap(GEMM);
                 end_phase(heads, Next::Nothing);
@@ -1145,20 +1372,22 @@ impl FastDecoder {
                     // K/V planes, scores and kbuf rows are touched by this
                     // thread only; the qkv row is complete (barrier).
                     ok &= unsafe {
-                        self.decode_head(
+                        self.last_token_head(
                             hd,
-                            pos,
-                            slot,
+                            m,
+                            views,
+                            pos0,
+                            slot0,
                             qkv,
                             kc.slice(hd * khead, khead),
                             vc.slice(hd * seq * dim, seq * dim),
-                            scores.slice(hd * QBLOCK * seq, seq),
+                            scores.slice(hd * sc_len, sc_len),
                             kbuf.slice(hd * dim, dim),
                             attn.slice(hd * dim, dim),
                         )
                     };
                 }
-                if l == 0 && t == 0 {
+                if let (0, 0, Some(emb)) = (l, t, emb) {
                     // SAFETY: nobody reads `x` in layer 0 before the barrier.
                     unsafe { x.slice(0, h) }.copy_from_slice(emb);
                 }
@@ -1215,7 +1444,7 @@ impl FastDecoder {
                     unsafe { gemv::range(act.p(), &layer.down, jp..jp + 1, x.p(), true) };
                 }
                 match self.layers.get(l + 1) {
-                    Some(nl) => end_phase(qkv_items, Next::Weight(&nl.qkv, false)),
+                    Some(nl) => end_phase(nl.proj_items(), Next::Proj(nl)),
                     None => end_phase(
                         gemv::items(&self.lm_head),
                         Next::Weight(&self.lm_head, false),
@@ -1247,14 +1476,17 @@ impl FastDecoder {
 
     /// Prefill attention for `m > 1` tokens at positions `pos0..` (cache
     /// slots `slot0..`), queries `r0..m` only (outputs compact at the start of
-    /// `s.attn`). One pool task per head, which keeps that head's data in one
+    /// `s.attn`). One work item per head, which keeps that head's data in one
     /// core's caches: RoPE + K store and V store for every token, then q RoPE
-    /// and causal attention in blocks of `QBLOCK` queries. Returns false if
+    /// and causal attention in blocks of `QBLOCK` queries. Each thread starts
+    /// with its home heads: those whose q/k/v columns the projection GEMM's
+    /// (equally split) home range made it compute. Returns false if
     /// `check_kv` and a K/V entry is not finite.
     #[allow(clippy::too_many_arguments)]
     fn prefill_attention(
         &self,
         s: &mut Scratch,
+        views: [View; 3],
         m: usize,
         r0: usize,
         pos0: usize,
@@ -1268,6 +1500,7 @@ impl FastDecoder {
         let dim = h / heads;
         let seq = c.max_sequence_length;
         let khead = self.khead;
+        let sc_len = QBLOCK * seq;
         let scale = (1.0 / (dim as f64).sqrt()) as f32;
         let prof = &self.prof;
         let kv_ok = AtomicBool::new(true);
@@ -1275,44 +1508,21 @@ impl FastDecoder {
         let attn = Ptr(s.attn.as_mut_ptr());
         let scores = Ptr(s.scores.as_mut_ptr());
         let (cos2, sin2) = (&self.cos2, &self.sin2);
-        let (cos_t, sin_t) = (&self.cos_t, &self.sin_t);
-        let kv_ok_ref = &kv_ok;
-        let task = |hd: usize| {
+        let task = |hd: usize, next: Option<usize>| {
             let t0 = prof.start();
-            // SAFETY: head `hd` owns columns `hd*dim..(hd+1)*dim` of every
-            // q/k/v/attn row (q rotated in place), its own K/V cache planes
-            // and scores rows; validation bounds `slot0 + m <= seq`. The k/v
-            // columns are only read. This head's k columns are read through
-            // a raw pointer, row by row (`rope_store_keys_raw`), so no
-            // reference spans the other heads' q columns that their tasks
-            // rotate in place meanwhile.
-            let kt = unsafe { kc.slice(hd * khead, khead) };
-            let vh = unsafe { vc.slice(hd * seq * dim, seq * dim) };
-            let sc = unsafe { scores.slice(hd * QBLOCK * seq, QBLOCK * seq) };
-            unsafe {
-                ops::rope_store_keys_raw(
-                    qkv.p().add(h + hd * dim),
-                    3 * h,
-                    m,
-                    dim,
-                    cos_t,
-                    sin_t,
-                    seq,
-                    pos0,
-                    kt,
-                    slot0,
+            // SAFETY: head `hd` owns its columns of every q/k/v/attn row (q
+            // rotated in place), its own K/V cache planes and scores rows;
+            // validation bounds `slot0 + m <= seq`.
+            let (kt, vh, sc) = unsafe {
+                (
+                    kc.slice(hd * khead, khead),
+                    vc.slice(hd * seq * dim, seq * dim),
+                    scores.slice(hd * sc_len, sc_len),
                 )
             };
-            for t in 0..m {
-                let v = unsafe { qkv.slice_ref(t * 3 * h + 2 * h + hd * dim, dim) };
-                vh[(slot0 + t) * dim..(slot0 + t + 1) * dim].copy_from_slice(v);
-            }
-            if check_kv {
-                let keys = (0..m)
-                    .all(|t| (0..dim).all(|d| kt[ops::key_index(slot0 + t, d, dim)].is_finite()));
-                if !(keys && ops::all_finite(&vh[slot0 * dim..(slot0 + m) * dim])) {
-                    kv_ok_ref.store(false, Ordering::Relaxed);
-                }
+            // SAFETY: as above; the k/v columns are only read.
+            if !unsafe { self.store_head(hd, m, views, pos0, slot0, qkv, kt, vh, check_kv) } {
+                kv_ok.store(false, Ordering::Relaxed);
             }
             let t1 = prof.start();
             // Query blocks are aligned to the chunk start, so the last query
@@ -1322,15 +1532,27 @@ impl FastDecoder {
             while t < m {
                 let lo = t.max(r0);
                 let nq = (t + QBLOCK).min(m) - lo;
+                // The next head's K/V slots were last touched long ago:
+                // fetch them for writing during this compute-bound loop.
+                if let Some(nh) = next {
+                    let (a, b) = (t * dim, (t + QBLOCK).min(m) * dim);
+                    let k = kc
+                        .p()
+                        .wrapping_add(nh * khead + slot0 / ops::KB * ops::KB * dim);
+                    let v = vc.p().wrapping_add((nh * seq + slot0) * dim);
+                    ops::prefetch_write(k.wrapping_add(a), b - a);
+                    ops::prefetch_write(v.wrapping_add(a), b - a);
+                }
                 for j in 0..nq {
                     let p = pos0 + lo + j;
-                    let q = unsafe { qkv.slice((lo + j) * 3 * h + hd * dim, dim) };
+                    // SAFETY: head `hd`'s q columns of one row.
+                    let q = unsafe { qkv.slice(views[0].at(lo + j, hd), dim) };
                     let (cs, sn) = (&cos2[p * dim..(p + 1) * dim], &sin2[p * dim..(p + 1) * dim]);
                     ops::rope_inplace(q, cs, sn, scale);
                 }
                 let qs: [&[f32]; QBLOCK] = std::array::from_fn(|j| {
-                    let row = (lo + j.min(nq - 1)) * 3 * h + hd * dim;
-                    unsafe { qkv.slice_ref(row, dim) }
+                    // SAFETY: as above (no longer written).
+                    unsafe { qkv.slice_ref(views[0].at(lo + j.min(nq - 1), hd), dim) }
                 });
                 let mut outs: [&mut [f32]; QBLOCK] = std::array::from_fn(|j| {
                     // Unused entries (j >= nq) get empty slices.
@@ -1339,6 +1561,7 @@ impl FastDecoder {
                     } else {
                         (0, 0)
                     };
+                    // SAFETY: head `hd`'s columns of one attn row each.
                     unsafe { attn.slice(o, len) }
                 });
                 ops::attention_block(&qs[..nq], kt, vh, slot0 + lo + 1, sc, seq, &mut outs[..nq]);
@@ -1349,11 +1572,15 @@ impl FastDecoder {
                 prof.add(ATTN_CPU, b);
             }
         };
-        if self.pool.threads() > 1 && heads > 1 {
-            self.pool.parallel_for(heads, task);
-        } else {
-            (0..heads).for_each(task);
-        }
+        let nt = self.pool.threads();
+        self.work.reset(0, nt, heads);
+        self.pool.broadcast(|t| {
+            let home = split(heads, nt, t);
+            while let Some(hd) = self.work.next(0, t, nt) {
+                let next = (home.contains(&hd) && hd + 1 < home.end).then_some(hd + 1);
+                task(hd, next);
+            }
+        });
         kv_ok.into_inner()
     }
 
@@ -1364,6 +1591,10 @@ impl FastDecoder {
     /// tokens' final residual stream and the other rows hold the residual
     /// stream entering the last layer (all rows are final when `keep == m`).
     /// Returns false if a pruned last layer produced a nonfinite K/V entry.
+    ///
+    /// When `gang_tail(m, keep)`, stops after the last layer's K/V
+    /// projections (see `gang_step`), and returns false if the residual
+    /// stream entering the last layer is not finite.
     fn forward_chunk(
         &self,
         s: &mut Scratch,
@@ -1379,7 +1610,9 @@ impl FastDecoder {
         let m = toks.len();
         let pool = &self.pool;
         let nl = self.layers.len();
+        let dim = h / c.num_heads;
         debug_assert!((1..=m).contains(&keep));
+        let gang_tail = self.gang_tail(m, keep);
         let kv_ok = AtomicBool::new(true);
         let fused = self.fused;
 
@@ -1411,18 +1644,34 @@ impl FastDecoder {
                     let dr = unsafe { delta.slice(t * h, h) };
                     ops::add_rmsnorm(xr, dr, &layer.attn_norm, eps, out);
                 }
+                if last && gang_tail && !ops::all_finite(xr) {
+                    kv_ok.store(false, Ordering::Relaxed);
+                }
             });
             if let Some(t0) = t0 {
                 self.prof.add(NORM, t0);
             }
-            self.mm(&s.xn[..m * h], m, h, &layer.qkv, &mut s.qkv[..m * 3 * h]);
+            let views = layer.views(m, h, dim);
+            {
+                let (qs, kvs) =
+                    s.qkv[..m * 3 * h].split_at_mut(layer.q.as_ref().map_or(0, |_| m * h));
+                self.mm(&s.xn[..m * h], m, h, &layer.qkv, kvs);
+                if last && gang_tail {
+                    break;
+                }
+                if let Some(q) = &layer.q {
+                    // q of the rows this layer keeps.
+                    self.mm(&s.xn[r0 * h..m * h], r, h, q, &mut qs[r0 * h..]);
+                }
+            }
 
             let (kc, vc) = cache.planes(l);
             let t_att = self.prof.start();
             if m == 1 {
-                self.decode_attention(s, pos0, slot0, kc, vc);
+                self.decode_attention(s, views, pos0, slot0, kc, vc);
             } else {
-                let ok = self.prefill_attention(s, m, r0, pos0, slot0, kc, vc, last && r < m);
+                let ok =
+                    self.prefill_attention(s, views, m, r0, pos0, slot0, kc, vc, last && r < m);
                 if !ok {
                     kv_ok.store(false, Ordering::Relaxed);
                 }
@@ -1486,6 +1735,15 @@ impl FastDecoder {
         }
         kv_ok.into_inner()
     }
+}
+
+/// Where a gang step starts (see `FastDecoder::gang_step`).
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    /// A decode token, from its embedding row.
+    Token(&'a [f32]),
+    /// The last layer of a pruned prefill chunk of this many tokens.
+    Tail(usize),
 }
 
 enum Output<'a> {

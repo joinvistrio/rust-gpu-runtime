@@ -336,6 +336,48 @@ fn nonfinite_logits_leave_cache_unchanged() {
     }
 }
 
+/// Token 7 (and only it) makes the last layer's keys overflow: a pruned
+/// prefill must notice it although that token's last-layer output is never
+/// computed, and leave the cache unchanged, on every path.
+#[test]
+fn nonfinite_last_layer_keys_leave_cache_unchanged() {
+    let (config, base) = overflow_model();
+    let h = config.hidden_size;
+    let mut t = clone_weights(&config, &base);
+    t.get_mut("final_norm.weight").unwrap().data[0] = 1.0;
+    let last = config.num_layers - 1;
+    let norm = format!("layers.{last}.attention_norm.weight");
+    t.get_mut(&norm).unwrap().data[0] = 1e20;
+    let k = t.get_mut(&format!("layers.{last}.k_proj.weight")).unwrap();
+    k.data[0] = 1e20;
+    for r in 1..h {
+        k.data[r * h] = 0.0;
+    }
+    let weights = Weights::from_tensors(t, &config).unwrap();
+    for threads in [1, 4] {
+        for (gang, fused) in [(true, true), (true, false), (false, true)] {
+            let mut fast = FastDecoder::new(config.clone(), &weights, threads).unwrap();
+            fast.set_variant(true, fused);
+            fast.set_decode_variant(gang, 0);
+            let mut cache = fast.new_kv_cache();
+            fast.forward_last_with_kv_cache(&[1, 2], &[0, 1], &mut cache)
+                .unwrap();
+            let mut fresh = fast.new_kv_cache();
+            fast.forward_last_with_kv_cache(&[1, 2], &[0, 1], &mut fresh)
+                .unwrap();
+            for bad in [[7, 3, 4], [3, 7, 4], [3, 4, 7]] {
+                assert!(
+                    fast.forward_last_with_kv_cache(&bad, &[2, 3, 4], &mut cache)
+                        .is_err(),
+                    "threads {threads} gang {gang} fused {fused}: {bad:?}"
+                );
+            }
+            assert_eq!(cache.len(), 2);
+            continue_matches(&fast, &mut cache, &mut fresh);
+        }
+    }
+}
+
 #[test]
 fn results_do_not_depend_on_call_history() {
     let (_, fast) = fixture_fast(4);
