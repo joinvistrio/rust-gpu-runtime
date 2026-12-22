@@ -42,5 +42,7 @@ case "${1:-bench}" in
     # Default OpenMP spin-wait (best on an idle machine) and KMP_BLOCKTIME=0
     # (better when other processes compete for the cores).
     $C/candle-bench-mkl $MODELS/$m | tee $OUT/$m-mkl.json
-    KMP_BLOCKTIME=0 $C/candle-bench-mkl $MODELS/$m | tee $OUT/$m-mkl-blocktime0.json ;;
+    KMP_BLOCKTIME=0 $C/candle-bench-mkl $MODELS/$m | tee $OUT/$m-mkl-blocktime0.json
+    # candle's own spinning pool off (MKL keeps 4 threads): best prefill, see PROTOCOL.md.
+    CANDLE_NUM_THREADS=1 $C/candle-bench-mkl $MODELS/$m | tee $OUT/$m-mkl-pool1.json ;;
 esac

@@ -135,7 +135,9 @@ Rounds 1 to 3 measured the `nommap` configurations with a separate binary,
 `rgr-bench-knobs`, whose source was not in the repository. `bench.cpp` now has that option
 itself (`--load-mode`, recorded as `config.load_mode`), so `run_all.py` runs the same
 `rgr-bench` for them. With the default `auto` nothing changes: logits are bit-identical to
-the round-3 binary's (model m, MKL build, KV f32 / FA off). Other knobs tried (all through env or existing flags): `OMP_WAIT_POLICY=ACTIVE`,
+the round-3 binary's (model m, MKL build, KV f32 / FA off).
+
+Other knobs tried in round 1 (all through env or existing flags): `OMP_WAIT_POLICY=ACTIVE`,
 `OMP_PROC_BIND=close OMP_PLACES=cores`, `--ubatch 128`, KV f16/f32, FA on/off. Screening
 (2 interleaved rounds, `/home/claude/competitors/eval/screen1.json`): none changes
 prefill or decode by more than the run-to-run noise (about +-10 % on this VM) except FA on
@@ -155,3 +157,39 @@ Screened with no rebuild, through the environment (`run_all.py` names in bracket
 
 None beats `llama.cpp-mkl kv=f16 fa=on` (or its `bind` variant) by more than the run-to-run
 noise. See `../results/round2.md`.
+
+### Round-4 knobs (4 vCPU Sapphire Rapids host, 2026-12-22)
+Interleaved, order shuffled per round, 3 reps per run, on a shared and noisy host. Ratios are
+the median [quartiles] of the per-round ratio to `llama.cpp-mkl kv=f16 fa=on` (MKL build,
+KV f16, FA on: 2274 / 125.8 tok/s in the 15-round run). Names in **bold** were added to
+`run_all.py`; the rest is slower or indistinguishable.
+
+| setting | pairs | prefill | decode |
+|---|---|---|---|
+| **MKL, `nommap thp bind`** | 15 | 1.016 [0.979 1.043] | 1.025 [1.015 1.049] |
+| **MKL, `nommap thp`** | 15 | 1.003 [0.964 1.028] | 1.028 [0.972 1.066] |
+| MKL, no-mmap without hugepages | 15 | 1.008 [0.944 1.054] | 0.998 [0.930 1.024] |
+| no OpenMP (ggml threadpool), `--poll 100`, no-mmap, THP | 15 | 0.916 [0.887 0.973] | 1.005 [0.967 1.069] |
+| default build, KV f16, FA off | 15 | 0.777 [0.765 0.809] | 0.986 [0.932 1.024] |
+| clang 18, no OpenMP, `--poll 100`, no-mmap, THP | 5 | 0.985 [0.946 1.059] | 0.892 [0.866 0.952] |
+| no OpenMP, `--poll 50` / `100` / `100 --strict-cpu` | 5 | 0.923 / 0.931 / 0.906 | 1.010 / 1.012 / 0.951 |
+| default build, `--prio 2` | 5 | 0.903 [0.888 0.919] | 0.932 [0.897 0.965] |
+| MKL, `--ubatch 64` / `32` | 5 | 0.669 / 0.486 | 0.912 / 1.010 |
+| default build, `--ubatch 128` / `64` / `32` | 5 | 0.872 / 0.832 / 0.691 | 0.904 / 0.875 / 0.998 |
+| MKL, `MKL_BLAS_COMPUTE_MODE=FLOAT_TO_BF16` | 5 | 1.025 [0.842 1.091] | 0.991 [0.955 1.055] |
+| MKL, `MKL_ENABLE_INSTRUCTIONS=AVX512_E4` | 5 | 0.948 [0.866 1.007] | 0.987 [0.848 1.072] |
+
+- `thp` is `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`: glibc then asks for transparent
+  hugepages for malloc'd memory. With `--load-mode none` 502 of 509 MB of the process were on
+  hugepages, against 0 without the variable.
+- **No AMX or BF16 path applies to F32 weights.** ggml's AMX buffer type accepts Q4_0, Q4_1,
+  Q8_0, Q4_K, Q5_K, Q6_K and IQ4_XS (`qtype_has_amx_kernels`), its `tiled` kernels and repack
+  only quantized types, and tinyBLAS uses `dpbf16ps` only when both operands are BF16. F32
+  runs the AVX-512 FMA tinyBLAS kernel, or MKL `sgemm`.
+- **MKL's compute mode does nothing here.** `MKL_BLAS_COMPUTE_MODE` leaves the logits
+  bit-identical (KV f32, FA off), and the string is not in the static CPU libraries. AVX512_E4,
+  the level that includes AMX, is already the default on this CPU (`MKL_VERBOSE=1` reports it);
+  MKL uses it for its int8 and bf16 routines, not for `sgemm`.
+- An F16 or BF16 GGUF would use less memory bandwidth, but it is not the protocol's F32 model.
+- To build the no-OpenMP variant: the default cmake line with `-DGGML_OPENMP=OFF`, then
+  `LLAMA_BUILD_DIR=... build.sh`, and run it with `--poll`.

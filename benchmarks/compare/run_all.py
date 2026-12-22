@@ -33,6 +33,13 @@ ACTIVE = {"OMP_WAIT_POLICY": "ACTIVE"}
 # points), in place of libgomp; round-2 screening variant.
 IOMP = {"LD_PRELOAD": "/home/claude/competitors/mkl/root/intel_openmp-2024.2.3.data/data/lib/libiomp5.so"}
 
+# Transparent hugepages for malloc'd memory (glibc >= 2.35 calls madvise(MADV_HUGEPAGE)), the same
+# page size our runtime asks for. For llama.cpp it covers the weights only with --load-mode none.
+THP = {"GLIBC_TUNABLES": "glibc.malloc.hugetlb=1"}
+# candle keeps its own spinning barrier pool for elementwise ops beside MKL's OpenMP threads; with 4
+# threads in each, the two pools fight for the 4 cores during prefill. MKL and rayon keep 4 threads.
+POOL1 = {"CANDLE_NUM_THREADS": "1"}
+
 
 def tier(name):
     """Accuracy tier (benchmarks/compare/accuracy.py): a 16-bit K/V path (F16 cache or llama.cpp
@@ -96,6 +103,13 @@ def engines(a):
         "candle mkl KMP_BLOCKTIME=0": ([a.candle_mkl, a.model], {"KMP_BLOCKTIME": "0"}),
         "candle mkl no-pretranspose": ([a.candle_mkl, a.model, "--no-pretranspose"], {}),
         "candle default": ([a.candle_default, a.model], {}),
+        # Round-4 additions (screening: PROTOCOL.md and llamacpp/README.md, "Round-4 knobs").
+        "llama.cpp-mkl kv=f16 fa=on nommap thp": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on",
+                                                   "--load-mode", "none"], THP),
+        "llama.cpp-mkl kv=f16 fa=on nommap thp bind": ([a.llama_mkl, a.gguf, "--kv", "f16", "--fa", "on",
+                                                        "--load-mode", "none"], {**THP, **BIND}),
+        "candle mkl pool1": ([a.candle_mkl, a.model], POOL1),
+        "candle mkl pool1 thp": ([a.candle_mkl, a.model], {**POOL1, **THP}),
         # Round-4 variant of ours: AMX-BF16 split-precision prefill (docs/fast-cpu-split-precision.md).
         "runtime-fast amx": ([a.ours, "--model", a.model, "--threads", "4", "--warmup", "1", "--reps", "5"],
                              {"RGR_FAST_AMX": "1"}),
