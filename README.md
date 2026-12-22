@@ -38,23 +38,31 @@ See the [release checklist](docs/release-checklist.md).
 `crates/runtime-fast` is a multithreaded F32 decoder for the same architecture:
 persistent std thread pool, panel-packed AVX-512 GEMM/GEMV (AVX2 and scalar
 fallbacks), fused QKV and gate/up, last-layer pruning for last-token prefill,
-and one pool job per decode token. It matches the FP64 oracle to ~7e-6 of the
+one pool job per decode token, and a lossless 28-bit copy of the weights that cuts
+decode memory traffic by 12.5 %. It matches the FP64 oracle to ~7e-6 of the
 logit spread (tier f32 in `docs/fast-cpu-numerics.md`).
 
 Against llama.cpp (6a72ead8115d, incl. an MKL BLAS build and F16-KV/flash-attention
 variants) and candle 0.11.1 (incl. MKL), on a 4-core Sapphire Rapids VM, synthetic
-~123M-parameter model, 128-token prompt and 128 greedy tokens, 4 threads:
+~123M-parameter model, 128-token prompt and 128 greedy tokens, 4 threads (round 4):
 
 | metric | runtime-fast | best llama.cpp config | best candle config |
 | --- | --- | --- | --- |
-| prefill tok/s | 2522 | 1742 (1.49x) | 942 (2.72x) |
-| decode tok/s | 99.4 | 77.1 (1.35x) | 62.6 (1.68x) |
+| prefill tok/s | 2533 | 1620 (1.57x) | 1229 (2.04x) |
+| decode tok/s | 157.4 | 93.3 (1.66x) | 77.7 (2.00x) |
 
 Ratios are Hodges-Lehmann estimates over 14 interleaved rounds; ours led in every
-round against every competitor configuration, under the decision rule pre-registered
-in `benchmarks/compare/STATS.md`. Method, raw data and the earlier failed rounds:
-`benchmarks/compare/PROTOCOL.md` and `benchmarks/compare/results/round{1,2,3}.md`.
-This is a CPU result on one machine; no GPU performance is claimed.
+round against all 25 competitor configurations, under the decision rule pre-registered
+in `benchmarks/compare/STATS.md`. The VM is noisy: over all sessions the lead over
+llama.cpp was about 1.4x to 1.6x in prefill and 1.4x to 1.7x in decode. Method, raw
+data and earlier rounds: `benchmarks/compare/PROTOCOL.md` and
+`benchmarks/compare/results/round{1,2,3,4}.md`. This is a CPU result on one machine;
+no GPU performance is claimed.
+
+The 28-bit copy costs memory: peak RSS on this model is 1.36 GB (0.99 GB without it,
+0.5 GB for llama.cpp). `RGR_FAST_PACKED=0` turns it off. `RGR_FAST_AMX=1` opts into a
+prefill GEMM that splits F32 into BF16 parts on AMX CPUs; it is off by default, is not
+F32 arithmetic, and its trade-offs are in `docs/fast-cpu-split-precision.md`.
 
 ```sh
 python3 tools/bench_model.py m /tmp/bench-m
