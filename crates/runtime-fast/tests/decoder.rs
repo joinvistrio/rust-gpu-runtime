@@ -561,6 +561,8 @@ fn check_gang_decode(dir: &Path, n: usize, steps: usize) {
     let mut reference: Option<Vec<Vec<f32>>> = None;
     for threads in [1, 2, 3, 4] {
         let mut fast = FastDecoder::new(config.clone(), &weights, threads).unwrap();
+        // Bit-identity holds for the F32 panels (28-bit weights: tests/packed.rs).
+        fast.set_packed(false);
         let mut runs = Vec::new();
         for (gang, pf) in [
             (false, 0),

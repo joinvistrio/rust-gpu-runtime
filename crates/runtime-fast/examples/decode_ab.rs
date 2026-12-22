@@ -5,7 +5,8 @@
 //!     --model DIR [--threads 4] [--rounds 20] [--gen 128] VARIANT...
 //!
 //! A variant is `gang` (the gang decode step), `gang,pfN` (with N KiB of
-//! barrier prefetch) or `ops` (per-op dispatch path). Each round runs the
+//! barrier prefetch), `gang,p28` / `gang,f32` (28-bit or F32 decode weights;
+//! default: the decoder's) or `ops` (per-op dispatch path). Each round runs the
 //! 128-token prompt prefill and `--gen` greedy decode steps once per
 //! variant (order rotated every round, fresh cache state via `reset`) and
 //! prints decode tok/s; the summary gives per-variant medians and the
@@ -48,19 +49,22 @@ fn main() {
     // Variant: comma-separated settings applied to the defaults (gang
     // step, default barrier prefetch): `ops` (per-op path), `pfN` (KiB).
     let pf_default = d.decode_prefetch_bytes();
-    let parse = |v: &str| -> (bool, usize) {
-        let (mut gang, mut pf) = (true, pf_default);
+    let packed_default = d.packed_stats().0 > 0;
+    let parse = |v: &str| -> (bool, usize, bool) {
+        let (mut gang, mut pf, mut packed) = (true, pf_default, packed_default);
         for part in v.split(',') {
             if part == "ops" {
                 gang = false;
             } else if part == "gang" {
+            } else if part == "p28" || part == "f32" {
+                packed = part == "p28";
             } else if let Some(n) = part.strip_prefix("pf") {
                 pf = n.parse::<usize>().expect("pfN") * 1024;
             } else {
                 panic!("unknown variant setting {part}");
             }
         }
-        (gang, pf)
+        (gang, pf, packed)
     };
     let prompt: Vec<u32> = (0..128)
         .map(|i| ((i * 7 + 1) % config.vocab_size) as u32)
@@ -83,8 +87,9 @@ fn main() {
             let mut cnt = vec![0usize; nv];
             for step in 0..gen {
                 let vi = (step.checked_div(block).unwrap_or(0) + r) % nv;
-                let (g, pf) = parse(&variants[vi]);
+                let (g, pf, packed) = parse(&variants[vi]);
                 d.set_decode_variant(g, pf);
+                d.set_packed(packed);
                 let t0 = Instant::now();
                 d.forward_last_into(&[next], &[prompt.len() + step], &mut cache, &mut logits)
                     .expect("decode");
@@ -108,8 +113,9 @@ fn main() {
         let mut line = String::new();
         for j in 0..nv {
             let vi = (j + r) % nv;
-            let (g, pf) = parse(&variants[vi]);
+            let (g, pf, packed) = parse(&variants[vi]);
             d.set_decode_variant(g, pf);
+            d.set_packed(packed);
             cache.reset();
             d.forward_last_into(&prompt, &positions, &mut cache, &mut logits)
                 .expect("prefill");

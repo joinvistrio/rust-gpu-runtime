@@ -44,6 +44,11 @@
 //!   path, hence bit-identical results; `RGR_FAST_DECODE=0` selects the
 //!   per-op path (A/B), `RGR_DECODE_PF_KB` the barrier prefetch (default
 //!   512 KiB).
+//! - On AVX-512, the decode step of large models streams a lossless 28-bit
+//!   copy of the linear weights (`packed`: 12.5 % less DRAM traffic) instead
+//!   of the F32 panels, which prefill keeps using: extra memory of 7/8 of
+//!   the linear weights. Logits then equal the per-op path's up to F32
+//!   summation order. `RGR_FAST_PACKED=0` turns it off, `=1` forces it on.
 //! - Prefill last-layer pruning (`forward_last_*` only): the last layer
 //!   computes K/V for every token (they enter the cache), but q, attention,
 //!   o_proj, the residual and the FFN only for the last token, whose logits
@@ -55,8 +60,9 @@
 //!   GEMV kernel instead of
 //!   the m = 128 GEMM tile). `RGR_FAST_PRUNE=0` disables pruning (A/B).
 use crate::{
-    gemm::{gemv, matmul_t, matmul_t_acc, matmul_t_swiglu, PackedWeight},
+    gemm::{matmul_t, matmul_t_acc, matmul_t_swiglu, PackedWeight},
     ops,
+    packed::{DecodeWeight, Packed28},
     pool::{Pool, Team},
 };
 use runtime_model::{ModelConfig, Weights};
@@ -119,21 +125,6 @@ impl View {
 }
 
 impl Layer {
-    /// Work items (32-column panels) of the q/k/v projections.
-    fn proj_items(&self) -> usize {
-        self.q.as_ref().map_or(0, gemv::items) + gemv::items(&self.qkv)
-    }
-
-    /// The weight, panel and output column offset of projection item `j` for
-    /// one token whose outputs are laid out as `views(1, ..)`.
-    fn proj_item(&self, j: usize) -> (&PackedWeight, usize, usize) {
-        match &self.q {
-            Some(q) if j < gemv::items(q) => (q, j, 0),
-            Some(q) => (&self.qkv, j - gemv::items(q), q.n()),
-            None => (&self.qkv, j, 0),
-        }
-    }
-
     /// Views of q, k and v in the `qkv` scratch holding `m` rows.
     fn views(&self, m: usize, h: usize, dim: usize) -> [View; 3] {
         let view = |off, stride, pitch| View { off, stride, pitch };
@@ -146,6 +137,32 @@ impl Layer {
         } else {
             [0, dim, 2 * dim].map(|off| view(off, 3 * h, 3 * dim))
         }
+    }
+}
+
+/// 28-bit copies of the linear weights for the decode step; `None` where a
+/// weight does not suit the format (the F32 panels are used then).
+struct PackedLayer {
+    q: Option<Packed28>,
+    qkv: Option<Packed28>,
+    o: Option<Packed28>,
+    gate_up: Option<Packed28>,
+    down: Option<Packed28>,
+}
+
+struct PackedModel {
+    layers: Vec<PackedLayer>,
+    lm_head: Option<Packed28>,
+}
+
+impl PackedModel {
+    /// Every linear weight with its 28-bit copy, if any.
+    fn weights(&self) -> impl Iterator<Item = &Packed28> {
+        self.layers
+            .iter()
+            .flat_map(|l| [&l.q, &l.qkv, &l.o, &l.gate_up, &l.down])
+            .chain([&self.lm_head])
+            .flatten()
     }
 }
 
@@ -198,6 +215,10 @@ pub struct FastDecoder {
     /// Bytes of its next home range a decode thread prefetches while it
     /// waits at a barrier (`RGR_DECODE_PF_KB`, default 512).
     decode_pf: usize,
+    /// 28-bit weights of the decode step (see `packed`), and whether to use
+    /// them (`RGR_FAST_PACKED`).
+    packed: Option<PackedModel>,
+    use_packed: bool,
     /// Work-stealing ranges of the decode step's phases.
     work: WorkRanges,
     scratch: Mutex<Scratch>,
@@ -362,6 +383,20 @@ fn decode_prefetch_bytes() -> usize {
     })
 }
 
+/// Linear weights of at least this many bytes are also kept in the 28-bit
+/// format by default: smaller models stream from cache, where the F32
+/// kernel is as fast and the copy only costs memory.
+const PACKED_MIN_BYTES: usize = 64 << 20;
+
+/// `RGR_FAST_PACKED`: `0` never keeps 28-bit decode weights, `1` always
+/// does (if the CPU supports them); by default only for models of at least
+/// [`PACKED_MIN_BYTES`] (read once).
+fn packed_enabled(linear_bytes: usize) -> bool {
+    static V: OnceLock<Option<bool>> = OnceLock::new();
+    V.get_or_init(|| std::env::var_os("RGR_FAST_PACKED").map(|v| v != "0"))
+        .unwrap_or(linear_bytes >= PACKED_MIN_BYTES)
+}
+
 /// Work items of the decode step's phases: per phase parity (`0`/`1`), one
 /// range `front | back << 32` per thread. A thread takes items from the
 /// front of its own range (its home slice, the same every token), and when
@@ -447,15 +482,37 @@ impl WorkRanges {
 #[derive(Clone, Copy)]
 enum Next<'a> {
     Nothing,
-    Weight(&'a PackedWeight, bool),
+    Weight(DecodeWeight<'a>, bool),
     /// The q/k/v projections of a layer.
-    Proj(&'a Layer),
+    Proj(StepWeights<'a>),
 }
 
-/// Panel width of the packed weights.
-#[inline]
-fn gemm_nr() -> usize {
-    crate::gemm::NR
+/// One layer's weights as the decode step reads them.
+#[derive(Clone, Copy)]
+struct StepWeights<'a> {
+    /// The last layer's separate q weight (then `qkv` holds k and v).
+    q: Option<DecodeWeight<'a>>,
+    qkv: DecodeWeight<'a>,
+    o: DecodeWeight<'a>,
+    gate_up: DecodeWeight<'a>,
+    down: DecodeWeight<'a>,
+}
+
+impl<'a> StepWeights<'a> {
+    /// Work items of the q/k/v projections.
+    fn proj_items(&self) -> usize {
+        self.q.map_or(0, |q| q.items()) + self.qkv.items()
+    }
+
+    /// The weight, its item and the output column offset of projection item
+    /// `j` for one token whose outputs are laid out as `Layer::views(1, ..)`.
+    fn proj_item(&self, j: usize) -> (DecodeWeight<'a>, usize, usize) {
+        match self.q {
+            Some(q) if j < q.items() => (q, j, 0),
+            Some(q) => (self.qkv, j - q.items(), q.n()),
+            None => (self.qkv, j, 0),
+        }
+    }
 }
 
 /// The `t`-th of `parts` contiguous, balanced subranges of `0..n`.
@@ -600,7 +657,7 @@ impl FastDecoder {
                 .copied()
                 .collect()
         };
-        let layers = (0..c.num_layers)
+        let layers: Vec<Layer> = (0..c.num_layers)
             .map(|l| {
                 let name = |n: &str| format!("layers.{l}.{n}.weight");
                 let [q, k, v] = ["q_proj", "k_proj", "v_proj"].map(name);
@@ -660,7 +717,7 @@ impl FastDecoder {
             xn_team: vec![0.0; threads.max(1) * h.next_multiple_of(16)],
             xn_stride: h.next_multiple_of(16),
         };
-        Ok(Self {
+        let mut d = Self {
             pool: Pool::new(threads),
             embedding: get("token_embedding.weight").clone(),
             layers,
@@ -675,12 +732,61 @@ impl FastDecoder {
             fused: fused_epilogues(),
             gang_decode: gang_decode_enabled(),
             decode_pf: decode_prefetch_bytes(),
+            packed: None,
+            use_packed: false,
             work: WorkRanges::new(),
             scratch: Mutex::new(scratch),
             prof: Profiler::default(),
             identity: Arc::new(()),
             config,
-        })
+        };
+        let linear: usize = d
+            .layers
+            .iter()
+            .flat_map(|l| [&l.qkv, &l.o, &l.gate_up, &l.down])
+            .chain([&d.lm_head])
+            .map(|w| w.n() * w.k() * 4)
+            .sum();
+        d.set_packed(packed_enabled(linear));
+        Ok(d)
+    }
+
+    /// Turns the 28-bit decode weights on or off, building them if needed
+    /// (they stay in memory when turned off); overrides `RGR_FAST_PACKED`,
+    /// for A/B benchmarks and tests. No effect without AVX-512.
+    #[doc(hidden)]
+    pub fn set_packed(&mut self, on: bool) {
+        self.use_packed = on && Packed28::is_supported();
+        if self.use_packed && self.packed.is_none() {
+            let pack = |w: &PackedWeight| Packed28::new(w, &self.pool);
+            self.packed = Some(PackedModel {
+                layers: self
+                    .layers
+                    .iter()
+                    .map(|l| PackedLayer {
+                        q: l.q.as_ref().and_then(pack),
+                        qkv: pack(&l.qkv),
+                        o: pack(&l.o),
+                        gate_up: pack(&l.gate_up),
+                        down: pack(&l.down),
+                    })
+                    .collect(),
+                lm_head: pack(&self.lm_head),
+            });
+        }
+    }
+
+    /// The 28-bit decode weights in use: (weights in the format, bytes,
+    /// exceptions); zeros when off.
+    #[doc(hidden)]
+    pub fn packed_stats(&self) -> (usize, usize, usize) {
+        let model = self.packed.as_ref().filter(|_| self.use_packed);
+        model
+            .iter()
+            .flat_map(|m| m.weights())
+            .fold((0, 0, 0), |(n, b, e), w| {
+                (n + 1, b + w.bytes(), e + w.exceptions())
+            })
     }
 
     pub fn config(&self) -> &ModelConfig {
@@ -1183,7 +1289,8 @@ impl FastDecoder {
     ///
     /// Kernels and per-column summation order are those of the per-op path
     /// (`forward_chunk` with `m = 1`), so results are bit-identical to it
-    /// and independent of the thread count. Returns false if the token's
+    /// (up to summation order with 28-bit weights, see `packed`) and
+    /// independent of the thread count. Returns false if the token's
     /// new K/V entries, its final hidden state or its logits are not finite.
     fn decode_step(
         &self,
@@ -1250,14 +1357,25 @@ impl FastDecoder {
         let prof = &self.prof;
         let pf = self.decode_pf;
         let work = &self.work;
-        // Gate/up items: (gate, up) panel pairs with the fused SwiGLU, else
-        // panels (then a separate SiLU phase).
-        let swiglu_items = gemv::swiglu_items(&self.layers[0].gate_up);
-        let gu_items = swiglu_items.unwrap_or_else(|| gemv::items(&self.layers[0].gate_up));
-        let first_items = match (emb, &self.layers[l0].q) {
+        // The weights as this step reads them (F32 panels or 28-bit form).
+        let packed = self.packed.as_ref().filter(|_| self.use_packed);
+        let weights = |l: usize| {
+            let (f, p) = (&self.layers[l], packed.map(|m| &m.layers[l]));
+            StepWeights {
+                q: f.q
+                    .as_ref()
+                    .map(|q| DecodeWeight::new(q, p.and_then(|p| p.q.as_ref()))),
+                qkv: DecodeWeight::new(&f.qkv, p.and_then(|p| p.qkv.as_ref())),
+                o: DecodeWeight::new(&f.o, p.and_then(|p| p.o.as_ref())),
+                gate_up: DecodeWeight::new(&f.gate_up, p.and_then(|p| p.gate_up.as_ref())),
+                down: DecodeWeight::new(&f.down, p.and_then(|p| p.down.as_ref())),
+            }
+        };
+        let lm_head = DecodeWeight::new(&self.lm_head, packed.and_then(|m| m.lm_head.as_ref()));
+        let first_items = match (emb, weights(l0).q) {
             // The tail's K/V projections are done.
-            (None, Some(q)) => gemv::items(q),
-            _ => self.layers[l0].proj_items(),
+            (None, Some(q)) => q.items(),
+            _ => weights(l0).proj_items(),
         };
         let nt0 = self.pool.threads();
         // Home ranges of the first phase, before the job starts.
@@ -1291,31 +1409,17 @@ impl FastDecoder {
                 let r = split(n, nt, t);
                 work.set((ph.get() + 1) % 2, t, r.clone());
                 // Memory regions of this thread's next home items.
-                let region = |j: usize| -> Option<(*const u8, usize)> {
-                    match next_data {
-                        Next::Nothing => None,
-                        Next::Weight(w, false) => {
-                            // The home panels (contiguous).
-                            (j == 0 && !r.is_empty()).then(|| {
-                                let p = gemv::panel_ptr(w, r.start);
-                                (p, r.len() * gemv::panel_bytes(w))
+                let region = |j: usize| match next_data {
+                    Next::Nothing => None,
+                    Next::Weight(w, pairs) => w.region(&r, pairs, j),
+                    Next::Proj(w) => {
+                        let item = r.start + j;
+                        (item < r.end)
+                            .then(|| {
+                                let (w, jp, _) = w.proj_item(item);
+                                w.region(&(jp..jp + 1), false, 0)
                             })
-                        }
-                        Next::Weight(w, true) => {
-                            // Gate and up panel of each home pair, in turn.
-                            let item = r.start + j / 2;
-                            (item < r.end).then(|| {
-                                let up = if j % 2 == 1 { w.n() / 2 / gemm_nr() } else { 0 };
-                                (gemv::panel_ptr(w, item + up), gemv::panel_bytes(w))
-                            })
-                        }
-                        Next::Proj(layer) => {
-                            let item = r.start + j;
-                            (item < r.end).then(|| {
-                                let (w, jp, _) = layer.proj_item(item);
-                                (gemv::panel_ptr(w, jp), gemv::panel_bytes(w))
-                            })
-                        }
+                            .flatten()
                     }
                 };
                 // While waiting, prefetch those regions in order, `PF_STEP`
@@ -1343,6 +1447,11 @@ impl FastDecoder {
             let mut ok = true;
             for (l, layer) in self.layers.iter().enumerate().skip(l0) {
                 let views = layer.views(m, h, dim);
+                let w = weights(l);
+                // Gate/up items: (gate, up) panel pairs with the fused
+                // SwiGLU, else panels (then a separate SiLU phase).
+                let swiglu_items = w.gate_up.swiglu_items();
+                let gu_items = swiglu_items.unwrap_or_else(|| w.gate_up.items());
                 // SAFETY: layer `l`'s K and V planes lie inside the cache.
                 let kc = Ptr(unsafe { kv_base.p().add(l * layer_len) });
                 let vc = Ptr(unsafe { kc.p().add(k_len) });
@@ -1359,10 +1468,10 @@ impl FastDecoder {
                     // SAFETY: every panel's columns of the qkv row are
                     // written by one item (the tail computes q only, into
                     // the last of the `m` rows).
-                    let (w, jp, col) = layer.proj_item(jp);
+                    let (pw, jp, col) = w.proj_item(jp);
                     unsafe {
                         let out = qkv.p().add(views[0].at(m - 1, 0) + col);
-                        gemv::range(xn.as_ptr(), w, jp..jp + 1, out, false)
+                        pw.item(xn.as_ptr(), jp, out, false)
                     };
                 }
                 lap(GEMM);
@@ -1392,17 +1501,14 @@ impl FastDecoder {
                     unsafe { x.slice(0, h) }.copy_from_slice(emb);
                 }
                 lap(ATTENTION);
-                end_phase(gemv::items(&layer.o), Next::Weight(&layer.o, false));
+                end_phase(w.o.items(), Next::Weight(w.o, false));
                 lap(ATTENTION);
                 while let Some(jp) = next() {
                     // SAFETY: the attn row is complete (barrier); every x
                     // column block is updated by one item.
-                    unsafe { gemv::range(attn.p(), &layer.o, jp..jp + 1, x.p(), true) };
+                    unsafe { w.o.item(attn.p(), jp, x.p(), true) };
                 }
-                end_phase(
-                    gu_items,
-                    Next::Weight(&layer.gate_up, swiglu_items.is_some()),
-                );
+                end_phase(gu_items, Next::Weight(w.gate_up, swiglu_items.is_some()));
                 lap(GEMM);
                 // SAFETY: `x` is complete (barrier) and not written before
                 // the next barrier.
@@ -1411,16 +1517,12 @@ impl FastDecoder {
                 if swiglu_items.is_some() {
                     while let Some(jp) = next() {
                         // SAFETY: every act column block is written by one item.
-                        unsafe {
-                            gemv::swiglu_range(xn.as_ptr(), &layer.gate_up, jp..jp + 1, act.p())
-                        };
+                        unsafe { w.gate_up.swiglu_item(xn.as_ptr(), jp, act.p()) };
                     }
                 } else {
                     while let Some(jp) = next() {
                         // SAFETY: every panel of the gu row is written once.
-                        unsafe {
-                            gemv::range(xn.as_ptr(), &layer.gate_up, jp..jp + 1, gu.p(), false)
-                        };
+                        unsafe { w.gate_up.item(xn.as_ptr(), jp, gu.p(), false) };
                     }
                     end_phase(nt, Next::Nothing);
                     // Item `j`: SiLU of the `j`-th slice of the columns.
@@ -1437,18 +1539,17 @@ impl FastDecoder {
                         ops::silu_mul(g, u, o);
                     }
                 }
-                end_phase(gemv::items(&layer.down), Next::Weight(&layer.down, false));
+                end_phase(w.down.items(), Next::Weight(w.down, false));
                 while let Some(jp) = next() {
                     // SAFETY: act is complete (barrier); every x column block
                     // is updated by one item.
-                    unsafe { gemv::range(act.p(), &layer.down, jp..jp + 1, x.p(), true) };
+                    unsafe { w.down.item(act.p(), jp, x.p(), true) };
                 }
-                match self.layers.get(l + 1) {
-                    Some(nl) => end_phase(nl.proj_items(), Next::Proj(nl)),
-                    None => end_phase(
-                        gemv::items(&self.lm_head),
-                        Next::Weight(&self.lm_head, false),
-                    ),
+                if l + 1 < self.layers.len() {
+                    let nw = weights(l + 1);
+                    end_phase(nw.proj_items(), Next::Proj(nw));
+                } else {
+                    end_phase(lm_head.items(), Next::Weight(lm_head, false));
                 }
                 lap(GEMM);
             }
@@ -1457,8 +1558,8 @@ impl FastDecoder {
             ops::rmsnorm(xf, &self.final_norm, eps, xn);
             while let Some(jp) = next() {
                 // SAFETY: every logits column block is written by one item.
-                unsafe { gemv::range(xn.as_ptr(), &self.lm_head, jp..jp + 1, logits_p.p(), false) };
-                let cols = (jp * gemm_nr()).min(v)..((jp + 1) * gemm_nr()).min(v);
+                unsafe { lm_head.item(xn.as_ptr(), jp, logits_p.p(), false) };
+                let cols = lm_head.columns(jp);
                 // SAFETY: the columns just written by this thread.
                 ok &= ops::all_finite(unsafe { logits_p.slice_ref(cols.start, cols.len()) });
             }

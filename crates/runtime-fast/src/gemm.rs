@@ -161,7 +161,7 @@ impl Isa {
 /// [`HUGE_MIN`] bytes are aligned to 2 MiB and, on Linux, advised to use
 /// transparent huge pages (fewer TLB misses while streaming weights; a no-op
 /// when THP is disabled). Set `RGR_NO_THP=1` to skip the advice.
-struct AlignedVec {
+pub(crate) struct AlignedVec {
     ptr: std::ptr::NonNull<f32>,
     len: usize,
     layout: std::alloc::Layout,
@@ -206,7 +206,7 @@ pub(crate) fn advise_huge(ptr: *mut u8, bytes: usize) {
 pub(crate) fn advise_huge(_ptr: *mut u8, _bytes: usize) {}
 
 impl AlignedVec {
-    fn zeroed(len: usize) -> Self {
+    pub(crate) fn zeroed(len: usize) -> Self {
         let bytes = (len * 4).max(64);
         let (align, size) = if bytes >= HUGE_MIN {
             (2 << 20, bytes.next_multiple_of(2 << 20))
@@ -231,11 +231,11 @@ impl AlignedVec {
             layout,
         }
     }
-    fn as_slice(&self) -> &[f32] {
+    pub(crate) fn as_slice(&self) -> &[f32] {
         // SAFETY: the allocation holds `>= len` initialized f32s.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
-    fn as_mut_slice(&mut self) -> &mut [f32] {
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [f32] {
         // SAFETY: as in `as_slice`, and we hold `&mut self`.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
@@ -310,6 +310,10 @@ impl PackedWeight {
     /// Input features.
     pub fn k(&self) -> usize {
         self.k
+    }
+    /// Panel `jp`: `k` rows of [`NR`] columns.
+    pub(crate) fn panel(&self, jp: usize) -> &[f32] {
+        &self.data.as_slice()[jp * NR * self.k..(jp + 1) * NR * self.k]
     }
 }
 
@@ -1593,6 +1597,8 @@ mod x86 {
     /// two lines): on the decode path, which is bound by each core's
     /// outstanding misses, this streams faster than prefetching every other
     /// line and leaving the rest to the hardware (+2 to 6 % decode in A/B).
+    /// A second prefetch, into L2 and 16 KiB ahead, keeps misses in flight
+    /// that do not hold L1 fill buffers (another +3 % decode in A/B).
     ///
     /// # Safety
     /// AVX-512F must be available; `a` readable for `kc` floats, `b` for
@@ -1608,6 +1614,8 @@ mod x86 {
     ) {
         /// Prefetch distance in floats (16 panel rows = 2 KiB ahead).
         const PF: usize = 16 * NR;
+        /// Distance of the L2 prefetch in floats (16 KiB ahead).
+        const PF_L2: usize = 128 * NR;
         // SAFETY (whole body): offsets stay within the caller's extents;
         // prefetches are hints and may point past the end.
         unsafe {
@@ -1615,9 +1623,11 @@ mod x86 {
             let mut p = 0;
             while p + 4 <= kc {
                 let bp = b.add(p * NR);
-                // The 8 cache lines of the 4 panel rows 2 KiB ahead.
+                // The 8 cache lines of the 4 panel rows 2 KiB ahead, and of
+                // those 16 KiB ahead.
                 for o in (0..4 * NR).step_by(16) {
                     _mm_prefetch::<_MM_HINT_T0>(bp.wrapping_add(PF + o) as *const i8);
+                    _mm_prefetch::<_MM_HINT_T1>(bp.wrapping_add(PF_L2 + o) as *const i8);
                 }
                 for u in 0..4 {
                     let av = _mm512_set1_ps(*a.add(p + u));
