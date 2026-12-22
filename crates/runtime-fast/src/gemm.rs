@@ -356,9 +356,11 @@ impl PackedWeight {
             return x.as_ref();
         }
         let products = amx::env_products()?;
-        self.amx
-            .get_or_init(|| AmxWeight::new(self, products, pool))
-            .as_ref()
+        // Made outside `get_or_init`: this needs the pool, whose current job
+        // may itself be waiting for this cell. (Racing first calls each make
+        // a copy and keep one.)
+        let copy = AmxWeight::new(self, products, pool);
+        self.amx.get_or_init(|| copy).as_ref()
     }
 
     /// The packed panels, `[n.div_ceil(32)][k][32]`.

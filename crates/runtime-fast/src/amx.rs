@@ -49,7 +49,7 @@
 //! `32 x 32` output block in `tmm0..3` over a whole slice, and prefetches the
 //! next weight micro-panel between the tile products. Each output element is
 //! computed in one fixed order: results do not depend on the thread count.
-use crate::gemm::{Epi, PackedWeight, NR};
+use crate::gemm::{Epi, Isa, PackedWeight, NR};
 use crate::pool::Pool;
 
 /// Which BF16 component products approximate the F32 product (see the
@@ -119,7 +119,8 @@ pub(crate) fn env_products() -> Option<Products> {
 /// Name of the prefill arithmetic selected by the environment, for benchmark
 /// reports: `f32`, or the split-BF16 variant when it is on and supported.
 pub fn env_mode() -> &'static str {
-    match env_products().filter(|_| is_supported()) {
+    // Only AVX-512 calls take the AMX path (`RGR_FAST_ISA` may exclude them).
+    match env_products().filter(|_| is_supported() && Isa::active() == Isa::Avx512) {
         None => "f32",
         Some(Products::Three) => "amx split-bf16, 3 products (not f32 arithmetic)",
         Some(Products::Four) => "amx split-bf16, 4 products (not f32 arithmetic)",
