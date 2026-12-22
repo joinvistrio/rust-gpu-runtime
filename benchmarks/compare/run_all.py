@@ -113,6 +113,8 @@ def engines(a):
         # Round-4 variant of ours: AMX-BF16 split-precision prefill (docs/fast-cpu-split-precision.md).
         "runtime-fast amx": ([a.ours, "--model", a.model, "--threads", "4", "--warmup", "1", "--reps", "5"],
                              {"RGR_FAST_AMX": "1"}),
+        "runtime-fast amx3": ([a.ours, "--model", a.model, "--threads", "4", "--warmup", "1", "--reps", "5"],
+                             {"RGR_FAST_AMX": "1", "RGR_FAST_AMX_PRODUCTS": "3"}),
     }
     if a.ours_old:
         e["runtime-fast r3"] = ([a.ours_old, "--model", a.model, "--threads", "4", "--warmup", "1", "--reps", "5"], {})

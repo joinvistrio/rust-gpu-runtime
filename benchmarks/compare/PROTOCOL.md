@@ -64,7 +64,8 @@ harness sets it from `--threads`. `pool1` stays in accuracy tier f32 (max error 
 ### Variants of ours
 Configurations whose name starts with `runtime-fast` are ours and never competitors
 (`stats.py` excludes them). `runtime-fast` is the default and the one under test;
-`runtime-fast amx` sets `RGR_FAST_AMX=1`; `runtime-fast r3` exists only with
+`runtime-fast amx` sets `RGR_FAST_AMX=1` (6 products) and `runtime-fast amx3` also
+`RGR_FAST_AMX_PRODUCTS=3`; `runtime-fast r3` exists only with
 `--ours-old BINARY` and runs that older binary in the same rounds. `run_all.py` removes
 `RGR_FAST_*` variables inherited from the caller's shell, so only a configuration sets them.
 
