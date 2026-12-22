@@ -4,7 +4,15 @@
 //! ```text
 //! cargo run -p runtime-fast --release --example gemm_bench [-- --threads N --isa avx512|avx2|scalar --quick]
 //! cargo run -p runtime-fast --release --example gemm_bench -- --ab [--rounds R]
+//! cargo run -p runtime-fast --release --example gemm_bench -- --amx [--rounds R]
 //! ```
+//!
+//! `--amx`: the opt-in split-BF16 AMX path (3, 4 and 6 products) against the
+//! F32 AVX-512 path on the prefill shapes (m = 128, cold weights, the
+//! decoder's epilogue for each shape), interleaved with rotating order;
+//! medians and quartiles of the per-round ratios, the relative L2 distance to
+//! the F32 result, and the time of an F32 call right after an AMX call
+//! relative to one right after an F32 call.
 //!
 //! `--ab`: interleaved same-window A/B of the round-1 kernels
 //! (`matmul_t_round1`) against the current ones on the decoder's prefill
@@ -34,6 +42,7 @@
 //! decode GEMV shapes (m = 1, hot = same weight repeated, cold = a rotating
 //! set larger than the caches), and a whole-model decode GEMV emulation (the
 //! weights of the `m` benchmark model, ~470 MB per token).
+use runtime_fast::amx::{self, Products};
 use runtime_fast::gemm::{
     matmul_t_acc_isa, matmul_t_isa, matmul_t_round1, matmul_t_swiglu_isa, Isa, PackedWeight,
 };
@@ -624,6 +633,110 @@ fn run_dispatch(threads: usize, rounds: usize) {
     }
 }
 
+/// `--amx [--rounds R]`: F32 GEMM vs the AMX split-BF16 variants on the
+/// decoder's prefill shapes, interleaved, cold weights.
+fn run_amx(pool: &Pool, rounds: usize) {
+    if !amx::is_supported() {
+        println!("--amx needs AMX-BF16 and AVX-512");
+        return;
+    }
+    let isa = Isa::Avx512;
+    println!("interleaved, {rounds} rounds, median [p25..p75]; ratio = F32 time / AMX time");
+    for &(m, n, k, epi) in &[
+        (128usize, 3072usize, 1024usize, "store"),
+        (128, 1024, 1024, "acc"),
+        (128, 5632, 1024, "swiglu"),
+        (128, 1024, 2816, "acc"),
+    ] {
+        let a = data(m * k, 1);
+        // Four variants of each weight; ~600 MB of F32 weights in total.
+        let copies = (600usize << 20).div_ceil(4 * n * k * 4).max(2);
+        let variants = [
+            None,
+            Some(Products::Three),
+            Some(Products::Four),
+            Some(Products::Six),
+        ];
+        let ws: Vec<Vec<PackedWeight>> = variants
+            .iter()
+            .map(|p| {
+                (0..copies)
+                    .map(|c| {
+                        let mut w = PackedWeight::new(&data(n * k, 2 + c as u32), n, k);
+                        if let Some(p) = p {
+                            // `Six` stays on the F32 path for k > 1024.
+                            assert!(w.enable_amx(*p, pool) || *p == Products::Six);
+                        }
+                        w
+                    })
+                    .collect()
+            })
+            .collect();
+        let n_out = if epi == "swiglu" { n / 2 } else { n };
+        let call = |w: &PackedWeight, out: &mut [f32]| {
+            let t = Instant::now();
+            match epi {
+                "store" => matmul_t_isa(&a, m, k, w, out, pool, isa),
+                "acc" => matmul_t_acc_isa(&a, m, k, w, out, pool, isa),
+                _ => matmul_t_swiglu_isa(&a, m, k, w, out, pool, isa),
+            }
+            t.elapsed().as_secs_f64()
+        };
+        let run = |v: usize| {
+            let mut out = vec![0.0f32; m * n_out];
+            call(&ws[v][0], &mut out);
+            out
+        };
+        let base = run(0);
+        let dist = |v: usize| {
+            let (mut e, mut s) = (0.0f64, 0.0f64);
+            for (x, y) in run(v).iter().zip(&base) {
+                e += (*x as f64 - *y as f64).powi(2);
+                s += (*y as f64).powi(2);
+            }
+            (e / s).sqrt()
+        };
+        let mut out = vec![0.0f32; m * n_out];
+        let mut secs = vec![Vec::new(); 4];
+        let mut after = Vec::new();
+        for r in 0..rounds + 1 {
+            let i = r % copies;
+            let mut t = [0.0; 4];
+            for d in 0..4 {
+                let v = (r + d) % 4;
+                t[v] = call(&ws[v][i], &mut out);
+            }
+            // F32 after AMX, against F32 after F32 (order alternates).
+            let next = (i + 1) % copies;
+            let mut pair = [0.0; 2];
+            for x in [r % 2, 1 - r % 2] {
+                call(&ws[x][i], &mut out);
+                pair[x] = call(&ws[0][next], &mut out);
+            }
+            if r > 0 {
+                (0..4).for_each(|v| secs[v].push(t[v]));
+                after.push(pair[1] / pair[0]);
+            }
+        }
+        let fl = 2.0 * (m * n * k) as f64 / 1e9;
+        let (f, _, _) = quart(&mut secs[0].clone());
+        println!("m={m} n={n} k={k} {epi}: F32 {:.0} GFLOP/s", fl / f);
+        for v in 1..4 {
+            let mut ratio: Vec<f64> = secs[0].iter().zip(&secs[v]).map(|(f, x)| f / x).collect();
+            let (rm, rl, rh) = quart(&mut ratio);
+            let (x, _, _) = quart(&mut secs[v].clone());
+            println!(
+                "  {:?}: {:.0} GFLOP/s  ratio {rm:.2} [{rl:.2}..{rh:.2}]  rel. L2 distance {:.1e}",
+                variants[v].unwrap(),
+                fl / x,
+                dist(v)
+            );
+        }
+        let (am, al, ah) = quart(&mut after);
+        println!("  F32 call time after AMX / after F32: {am:.3} [{al:.3}..{ah:.3}]");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| {
@@ -665,6 +778,11 @@ fn main() {
     if args.iter().any(|a| a == "--ab") {
         let rounds: usize = arg("--rounds").and_then(|s| s.parse().ok()).unwrap_or(40);
         run_ab(&Pool::new(threads), rounds);
+        return;
+    }
+    if args.iter().any(|a| a == "--amx") {
+        let rounds: usize = arg("--rounds").and_then(|s| s.parse().ok()).unwrap_or(40);
+        run_amx(&Pool::new(threads), rounds);
         return;
     }
     let budget = Duration::from_millis(if quick { 300 } else { 1500 });

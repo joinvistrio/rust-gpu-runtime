@@ -332,6 +332,7 @@ fn main() {
     println!(
         "{{\"engine\": \"rust-gpu-runtime/runtime-fast\", \"config\": {{\"model\": {}, \
          \"prompt_len\": {}, \"gen\": {}, \"warmup\": {}, \"reps\": {}, \"dtype\": \"f32\", \
+         \"prefill_gemm\": \"{}\", \"decode_weights\": \"{}\", \
          \"kv_cache\": \"f32\", \"attention\": \"exact softmax, f32\", \"ops\": \"{simd}\", \
          \"hidden_size\": {}, \"num_layers\": {}, \"vocab_size\": {}, \
 \"last_layer_pruning\": {}, \"fused_gemm_epilogues\": {}, \"prefill_tail\": \"{}\", \
@@ -345,6 +346,12 @@ fn main() {
         a.gen,
         a.warmup,
         a.reps,
+        runtime_fast::amx::env_mode(),
+        if decoder.packed_stats().0 > 0 {
+            "f32, lossless 28-bit packing"
+        } else {
+            "f32"
+        },
         config.hidden_size,
         config.num_layers,
         config.vocab_size,

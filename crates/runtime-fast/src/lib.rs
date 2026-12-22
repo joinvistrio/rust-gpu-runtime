@@ -4,7 +4,9 @@
 //! Module ownership (one owner per file while work is in flight):
 //! - `pool`, `gemm`: kernels engineer (threading and matrix kernels).
 //! - `packed`: lossless 28-bit weight format of the decode path.
+//! - `amx`: opt-in AMX-BF16 prefill kernels (reduced precision, never default).
 //! - `ops`, `decoder`: decoder engineer (norm, RoPE, attention, KV cache, API).
+pub mod amx;
 pub mod decoder;
 pub mod gemm;
 pub mod ops;

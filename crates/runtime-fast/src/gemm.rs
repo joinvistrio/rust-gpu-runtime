@@ -55,8 +55,12 @@
 //!   multiplied against every `mr x KC` block of rows of `a`; AVX-512F
 //!   `8 x 32` tile, AVX2+FMA `6 x 16` per half panel, portable scalar
 //!   `4 x 32` (auto-vectorized).
+//! - Opt-in only (`RGR_FAST_AMX=1` or [`PackedWeight::enable_amx`]): `m >= 32`
+//!   with AMX-BF16 on split F32 values, reduced precision; see `amx`.
+use crate::amx::{self, AmxWeight, Products};
 use crate::pool::Pool;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::OnceLock;
 
 /// Panel width (columns of `w^T`, i.e. output features, per panel).
 pub const NR: usize = 32;
@@ -253,6 +257,9 @@ pub struct PackedWeight {
     n: usize,
     k: usize,
     data: AlignedVec,
+    /// Split-BF16 copy for the opt-in AMX path (see `amx`): unset until
+    /// asked for, `None` when it cannot be used for this weight.
+    amx: OnceLock<Option<AmxWeight>>,
 }
 
 impl PackedWeight {
@@ -266,7 +273,12 @@ impl PackedWeight {
                 pack_panel(w, n, k, jp, panel);
             }
         }
-        Self { n, k, data }
+        Self {
+            n,
+            k,
+            data,
+            amx: OnceLock::new(),
+        }
     }
 
     /// Same result as [`PackedWeight::new`], packing panels in parallel.
@@ -285,7 +297,12 @@ impl PackedWeight {
                 pack_panel(w, n, k, jp, panel);
             });
         }
-        Self { n, k, data }
+        Self {
+            n,
+            k,
+            data,
+            amx: OnceLock::new(),
+        }
     }
 
     /// Concatenates row-major `[n_i, k]` weights along `n` and packs them:
@@ -315,6 +332,39 @@ impl PackedWeight {
     pub(crate) fn panel(&self, jp: usize) -> &[f32] {
         &self.data.as_slice()[jp * NR * self.k..(jp + 1) * NR * self.k]
     }
+
+    /// Opts this weight into the AMX-BF16 split-precision prefill path (see
+    /// the `amx` module: reduced precision, extra memory) for later AVX-512
+    /// calls with `m >= 32`. Returns `false`, leaving the pure F32 path, when
+    /// the CPU, the OS, the shape or the values of the weight do not allow it.
+    pub fn enable_amx(&mut self, products: Products, pool: &Pool) -> bool {
+        self.amx = OnceLock::from(AmxWeight::new(self, products, pool));
+        self.amx_bytes() > 0
+    }
+
+    /// Bytes of the extra split-BF16 copy (0 when there is none).
+    pub fn amx_bytes(&self) -> usize {
+        self.amx
+            .get()
+            .and_then(|x| x.as_ref())
+            .map_or(0, AmxWeight::bytes)
+    }
+
+    /// The AMX copy, made here on first use under `RGR_FAST_AMX=1`.
+    fn amx(&self, pool: &Pool) -> Option<&AmxWeight> {
+        if let Some(x) = self.amx.get() {
+            return x.as_ref();
+        }
+        let products = amx::env_products()?;
+        self.amx
+            .get_or_init(|| AmxWeight::new(self, products, pool))
+            .as_ref()
+    }
+
+    /// The packed panels, `[n.div_ceil(32)][k][32]`.
+    pub(crate) fn panels(&self) -> &[f32] {
+        self.data.as_slice()
+    }
 }
 
 /// Writes panel `jp` (`NR * k` floats, zero-initialized) from row-major `w`.
@@ -334,14 +384,14 @@ fn pack_panel(w: &[f32], n: usize, k: usize, jp: usize, panel: &mut [f32]) {
 /// Raw pointer that may be shared across pool threads; every use documents why
 /// the accesses through it are disjoint.
 #[derive(Clone, Copy)]
-struct SyncPtr(*mut f32);
+pub(crate) struct SyncPtr(pub(crate) *mut f32);
 // SAFETY: only used to hand disjoint output regions to pool threads.
 unsafe impl Sync for SyncPtr {}
 unsafe impl Send for SyncPtr {}
 
 /// What a matmul call does with the product `P = a * w^T`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Epi {
+pub(crate) enum Epi {
     /// `out = P`.
     Store,
     /// `out += P`.
@@ -509,6 +559,13 @@ fn matmul_impl(
     if small {
         streaming(a, m, k, w, out, pool, isa, epi);
     } else if isa == Isa::Avx512 && !round1 {
+        if amx::wants(m) {
+            if let Some(x) = w.amx(pool) {
+                if amx::try_matmul(a, m, w, x, out, pool, epi) {
+                    return;
+                }
+            }
+        }
         #[cfg(target_arch = "x86_64")]
         prefill_avx512(a, m, k, w, out, pool, epi);
     } else {
@@ -849,22 +906,22 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
 
 /// One cache-line pair per value (no false sharing between thread cursors).
 #[repr(align(128))]
-struct Padded<T>(T);
+pub(crate) struct Padded<T>(pub(crate) T);
 
 /// Per-calling-thread reusable buffers of the AVX-512 prefill path.
 #[derive(Default)]
-struct Scratch {
+pub(crate) struct Scratch {
     /// Private packed activations, one `m * k`-ish copy per thread.
-    apk: Option<AlignedVec>,
+    pub(crate) apk: Option<AlignedVec>,
     /// Per-thread work ranges, `front | back << 32`.
-    ranges: Vec<Padded<AtomicU64>>,
+    pub(crate) ranges: Vec<Padded<AtomicU64>>,
     /// Per-thread SwiGlu epilogue tiles (`G x 3 x m x NR` each).
-    epi: Option<AlignedVec>,
+    pub(crate) epi: Option<AlignedVec>,
 }
 
 impl Scratch {
     /// Pointer to at least `len` floats of `slot` (grown if needed).
-    fn buf(slot: &mut Option<AlignedVec>, len: usize) -> *mut f32 {
+    pub(crate) fn buf(slot: &mut Option<AlignedVec>, len: usize) -> *mut f32 {
         if slot.as_ref().is_none_or(|v| v.len < len) {
             *slot = Some(AlignedVec::zeroed(len));
         }
@@ -880,7 +937,7 @@ thread_local! {
 /// Takes the next work item for thread `t`: the front of its own range, or
 /// else the back of another thread's range (work stealing). Returns the
 /// item and whether it came from the thread's own range.
-fn next_item(ranges: &[Padded<AtomicU64>], t: usize) -> Option<(usize, bool)> {
+pub(crate) fn next_item(ranges: &[Padded<AtomicU64>], t: usize) -> Option<(usize, bool)> {
     let unpack = |s: u64| ((s & 0xffff_ffff) as usize, (s >> 32) as usize);
     let own = &ranges[t].0;
     let mut s = own.load(Ordering::Acquire);
