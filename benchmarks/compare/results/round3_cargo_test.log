@@ -1,0 +1,384 @@
+   Compiling runtime-reference v0.1.0 (/home/claude/rust-gpu-runtime/crates/runtime-reference)
+   Compiling runtime-fast v0.1.0 (/home/claude/rust-gpu-runtime/crates/runtime-fast)
+    Finished `release` profile [optimized] target(s) in 2.83s
+     Running unittests src/lib.rs (target/release/deps/backend_nvidia-1e14720171459919)
+
+running 6 tests
+test tests::driver_parser_rejects_non_numeric_or_empty_components ... ok
+test tests::soname_matching_accepts_exact_and_numeric_versions_only ... ok
+test tests::toolkit_version_parser_requires_strict_major_minor_digits ... ok
+test tests::ldconfig_parser_matches_cache_entries_and_verifies_host_elf ... ok
+test tests::elf_check_requires_host_64bit_shared_object ... ok
+test tests::ld_library_path_requires_absolute_dirs_and_host_elf_files ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cublas_smoke.rs (target/release/deps/cublas_smoke-8b26aa19f4487266)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_decoder_contract.rs (target/release/deps/cuda_decoder_contract-a2fbf474d891011a)
+
+running 4 tests
+test config_rejects_invalid_dimensions_and_hyperparameters ... ok
+test step_input_validation_enforces_bounds_and_contiguous_continuation ... ok
+test weights_reject_wrong_lengths_and_non_finite_values ... ok
+test executor_reports_unavailable_when_native_cuda_bridge_is_not_linked ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_decoder_gpu.rs (target/release/deps/cuda_decoder_gpu-921c54b74fc0e19d)
+
+running 1 test
+test gpu_decoder_matches_fp64_oracle_and_kv_cache_splits ... ignored, requires NVIDIA GPU, --features ggml-cuda-exec, and GGML_CUDA_EXEC_DIR
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_lifecycle.rs (target/release/deps/cuda_lifecycle-c38f39f8f2c4e619)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/decoder_graph_contract.rs (target/release/deps/decoder_graph_contract-a4e842dd17bc9ea5)
+
+running 3 tests
+test rejects_invalid_dimensions_scalars_and_overflow ... ok
+test rejects_invalid_ids_and_positions ... ok
+test validates_oracle_decoder_shape_and_logical_payload ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/decoder_kv_graph_contract.rs (target/release/deps/decoder_kv_graph_contract-a4341fcb29a87579)
+
+running 3 tests
+test rejects_invalid_kv_dimensions_past_len_scalars_and_overflow ... ok
+test rejects_invalid_kv_ids_and_positions ... ok
+test validates_oracle_decoder_kv_prefill_and_decode_payloads ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/decoder_kv_structural_graph.rs (target/release/deps/decoder_kv_structural_graph-fe76f0d167e72453)
+
+running 1 test
+test decoder_kv_structural_graph_builds_only_when_native_artifact_is_linked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/decoder_structural_graph.rs (target/release/deps/decoder_structural_graph-065f3267c2492185)
+
+running 1 test
+test decoder_structural_graph_builds_only_when_native_artifact_is_linked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/embedding_norm_contract.rs (target/release/deps/embedding_norm_contract-f170b0044ee2e334)
+
+running 7 tests
+test exact_lengths_required_for_table_weights_and_ids ... ok
+test ids_reject_negative_and_upper_boundary_before_executor ... ok
+test overflowing_tensor_bytes_and_aggregate_payload_are_rejected_without_allocation ... ok
+test payload_counts_each_tensor_separately_and_excludes_unknown_overhead ... ok
+test rejects_each_zero_or_i32_unrepresentable_dimension ... ok
+test rejects_epsilon_invalid_before_or_after_f32_conversion ... ok
+test repeated_ids_validate_contiguous_f32_request_but_never_execute ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/execution_boundary.rs (target/release/deps/execution_boundary-0f762fd5eaaf28c0)
+
+running 3 tests
+test absent_device_is_rejected_before_adapter_selection ... ok
+test legacy_execution_gate_still_rejects_execution ... ok
+test candidate_metadata_never_authorizes_execution ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/gemm_contract.rs (target/release/deps/gemm_contract-098b022ee6da2ebc)
+
+running 2 tests
+test rectangular_gemm_requires_exact_row_major_lengths ... ok
+test zero_and_cublas_dimension_overflow_are_rejected ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/gpu_smoke.rs (target/release/deps/gpu_smoke-7a82226a84154c55)
+
+running 2 tests
+test gpu_decoder_execution_gate ... ignored, GPU execution adapter pending; must fail until real device execution exists
+test gpu_environment_probe ... ignored, requires real NVIDIA driver, CUDA 12/13 toolkit and libraries; environment probe only
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/preflight.rs (target/release/deps/preflight-333cfc3b88df243d)
+
+running 5 tests
+test candidate_environment_never_claims_execution_support ... ok
+test cuda_13_candidate_requires_r580_driver_and_stays_untested ... ok
+test missing_driver_is_explicit ... ok
+test malformed_and_incompatible_metadata_fail ... ok
+test missing_libraries_and_toolkit_fail ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/structural_graph.rs (target/release/deps/structural_graph-05788a870e0cfc99)
+
+running 1 test
+test validated_request_builds_only_when_native_artifact_is_linked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_backend-399b548a083053dc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/selection.rs (target/release/deps/selection-1902ea587674c2fa)
+
+running 3 tests
+test all_decoder_operators_are_available_on_cpu ... ok
+test explicit_cpu_selection_reports_its_real_capabilities ... ok
+test unsupported_requests_are_structured_and_never_fall_back ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_bench-b292636f6bb98655)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/deps/runtime_bench-057da7107f31791a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/release/deps/cli-d2ed1d7e067feae6)
+
+running 2 tests
+test cli_emits_manifest_and_rejects_gpu_and_bad_flags ... ok
+test provenance_is_independent_of_cwd_and_identifies_the_actual_binary ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+     Running tests/manifest.rs (target/release/deps/manifest-31ffd4c5b1ec1a45)
+
+running 4 tests
+test percentiles_use_nearest_rank_and_keep_raw_samples ... ok
+test rejects_invalid_work_before_measuring ... ok
+test validates_nvidia_profile_and_rejects_mismatched_status_backend_pairs ... ok
+test cpu_run_is_reproducible_metadata_without_claiming_a_comparison ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running unittests src/main.rs (target/release/deps/runtime_cli-1b9000d7c929e9f5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/release/deps/cli-cf6c365e318185c3)
+
+running 3 tests
+test nvidia_cli_generates_matching_json_output ... ignored, requires NVIDIA GPU, --features ggml-cuda-exec, and GGML_CUDA_EXEC_DIR
+test cpu_generates_deterministic_json ... ok
+test malformed_requests_and_gpu_requests_fail ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_core-12594f4bebd6bf2a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/contracts.rs (target/release/deps/contracts-6f021391c5e1b9fe)
+
+running 10 tests
+test checked_arithmetic_rejects_element_byte_and_offset_overflow ... ok
+test alignment_and_backing_storage_are_checked ... ok
+test capability_validation_reports_exact_unsupported_categories ... ok
+test capabilities_enforce_byte_limits_and_cpu_availability ... ok
+test contiguous_and_scalar_specs_are_valid ... ok
+test dtype_widths_determine_required_bytes ... ok
+test negative_device_ordinals_fail_before_backend_calls ... ok
+test non_positive_dimensions_and_stride_rank_are_rejected ... ok
+test overlapping_and_broadcast_views_are_rejected ... ok
+test transposed_and_padded_strides_require_explicit_strided_layout ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/workspace_metadata.rs (target/release/deps/workspace_metadata-85939606017a13a6)
+
+running 4 tests
+test benchmark_methodology_requires_hardware_and_baseline_fields ... ok
+test workspace_declares_the_core_crate ... ok
+test support_matrix_distinguishes_support_statuses_and_names_smoke_target ... ok
+test license_contains_the_full_gpl_v2_text ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_fast-6d828b9ba058e5b3)
+
+running 9 tests
+test ops::tests::helpers ... ok
+test ops::tests::exp_overflow_and_silu_extremes ... ok
+test ops::tests::rope_simd_matches_scalar ... ok
+test ops::tests::rope_store_keys_matches_rope_then_store ... ok
+test ops::tests::attention_simd_matches_scalar ... ok
+test ops::tests::simd_matches_scalar ... ok
+test ops::tests::store_keys_matches_scalar ... ok
+test ops::tests::vector_exp_is_accurate ... ok
+test ops::tests::attention_block_matches_rows ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/decoder.rs (target/release/deps/decoder-031140e73b91f115)
+
+running 12 tests
+test cache_is_bound_to_its_decoder ... ok
+test fixture_matches_reference ... ok
+test gang_decode_matches_per_op_path_fixture ... ok
+test nonfinite_logits_leave_cache_unchanged ... ok
+test pruned_prefill_matches_unpruned_fixture ... ok
+test gang_decode_matches_per_op_path_model_s ... ok
+test rejects_invalid_inputs_and_keeps_cache ... ok
+test model_s_long_prefill_crosses_chunks ... ok
+test results_do_not_depend_on_call_history ... ok
+test reset_reuses_cache ... ok
+test pruned_prefill_matches_unpruned_model_s ... ok
+test model_s_matches_reference ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+
+     Running tests/gemm.rs (target/release/deps/gemm-f315fcb13024e6d0)
+
+running 17 tests
+test deterministic_across_thread_counts ... ok
+test overwrites_output_and_handles_degenerate ... ok
+test parallel_packing_and_parts_match ... ok
+test epilogues_deterministic_across_thread_counts ... ok
+test pool_concurrent_dispatchers ... ok
+test pool_gang_nested_is_serial_and_panics_propagate ... ok
+test matches_f64_reference_all_isas_threads_shapes ... ok
+test pool_many_dispatches_nested_and_parked ... ok
+test pool_parallel_for_covers_each_index_once ... ok
+test pool_propagates_panics_and_survives ... ok
+test round1_kernels_match_reference ... ok
+test pool_broadcast_exactly_once_with_parked_or_late_workers ... ok
+test swiglu_rejects_odd_n - should panic ... ok
+test workload_shapes ... ok
+test swiglu_epilogue_matches_reference ... ok
+test acc_epilogue_matches_reference ... ok
+test pool_gang_runs_all_shares_together_with_barriers ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.43s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_inference-0d661a622caaf0c0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/session.rs (target/release/deps/session-b0efa32a049c5de6)
+
+running 8 tests
+test gpu_request_never_silently_falls_back ... ok
+test invalid_requests_preserve_existing_state ... ok
+test nvidia_session_matches_cpu_prefill_decode_and_rollback ... ignored, requires NVIDIA GPU, --features ggml-cuda-exec, and GGML_CUDA_EXEC_DIR
+test decode_at_context_limit_preserves_state_and_close_is_idempotent ... ok
+test load_rejects_oversized_config_before_parsing_or_weights ... ok
+test prefill_decode_matches_full_sequence ... ok
+test repeatable_and_isolated_sessions ... ok
+test cache_is_reset_by_prefill_and_tracks_each_successful_decode ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_model-306fd0a5b7ea4bd1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/loading.rs (target/release/deps/loading-59cc3c8bc4171ed1)
+
+running 8 tests
+test from_tensors_validates_public_input_and_mutated_config ... ok
+test rejects_invalid_configs ... ok
+test loads_oracle_and_never_executes_extra_files ... ok
+test checksum_is_mandatory_and_checked ... ok
+test rejects_overlapping_ranges_before_decoding_tensor_values ... ok
+test rejects_duplicate_keys_and_malformed_headers ... ok
+test rejects_offsets_nonfinite_and_trailing_data ... ok
+test rejects_wrong_tensor_contracts ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/release/deps/runtime_reference-b56827d9779710f8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/decoder.rs (target/release/deps/decoder-a1471271432d77a3)
+
+running 4 tests
+test rejects_invalid_inputs ... ok
+test causal_and_repeated_tokens ... ok
+test matches_independent_fp64_oracle ... ok
+test cached_chunks_match_full_forward_with_nonzero_positions_and_isolated_state ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests backend_nvidia
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_backend
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_fast
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_inference
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_model
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests runtime_reference
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

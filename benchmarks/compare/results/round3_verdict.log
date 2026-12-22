@@ -1,0 +1,11 @@
+confirmation: ours = runtime-fast, 14 rounds; alpha stage 2 = 0.04 (Holm), floor 1.03, min win fraction 0.667
+
+prefill vs llama.cpp: EARLY PASS
+
+decode vs llama.cpp: EARLY PASS
+
+prefill vs candle: EARLY PASS
+
+decode vs candle: EARLY PASS
+
+VERDICT: PASS

@@ -1,0 +1,2 @@
+prefill ours / per-round max over 21 configs: median 1.340, sd 0.095, ahead 14/14 -> PASS (legacy: median margin > sd of ratios)
+decode  ours / per-round max over 21 configs: median 1.254, sd 0.155, ahead 14/14 -> PASS (legacy: median margin > sd of ratios)

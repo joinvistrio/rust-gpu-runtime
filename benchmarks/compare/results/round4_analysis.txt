@@ -1,0 +1,86 @@
+14 rounds
+configuration                                tier  prefill med       min-max   CV% decode med     min-max   CV%
+runtime-fast amx3                            f32        4911.0   4126-  5496   7.1      158.5 131.1-179.7   9.3
+runtime-fast amx                             f32        3181.6   2237-  3772  11.4      147.9 107.6-174.3  13.6
+runtime-fast                                 f32        2533.5   2255-  2895   7.6      157.4 137.8-175.4   7.6
+runtime-fast r3                              f32        2153.6   1942-  2703  10.5      131.9 119.5-151.2   6.7
+llama.cpp-mkl kv=f16 fa=on mkl-nodynamic     f16kv      1620.0   1338-  1920  10.9       90.6  50.7-101.4  14.4
+llama.cpp-mkl kv=f16 fa=on nommap            f16kv      1591.1   1269-  2021  11.4       93.2  85.9-104.7   5.5
+llama.cpp-mkl kv=f16 fa=on nommap thp        f16kv      1587.9   1281-  1973  12.6       93.3  76.3-107.9   9.1
+llama.cpp-mkl kv=f16 fa=on nommap thp bind   f16kv      1581.5   1284-  1827  11.2       93.3  66.0-107.1  11.1
+llama.cpp-mkl kv=f16 fa=on active bind       f16kv      1568.3   1088-  1845  14.3       89.6  65.6- 97.4   9.8
+llama.cpp-mkl kv=f16 fa=on bind              f16kv      1557.7   1248-  1870   9.3       90.1  78.1-101.9   7.3
+llama.cpp kv=f16 fa=on bind                  f16kv      1542.0   1210-  1735  10.0       86.9  78.7-108.6   9.1
+llama.cpp-mkl kv=f16 fa=on                   f16kv      1526.9   1180-  1629  11.0       90.3  73.0- 99.6  10.6
+llama.cpp kv=f16 fa=on                       f16kv      1521.5   1322-  1804   9.4       91.7  78.4-107.9   8.0
+llama.cpp-mkl kv=f16 fa=on active            f16kv      1516.6   1274-  1933  12.1       89.9  83.2- 99.9   6.8
+llama.cpp kv=f16 fa=on active bind           f16kv      1512.0   1209-  1718   7.8       88.2  77.0- 97.7   7.4
+llama.cpp-mkl kv=f16 fa=on iomp              f16kv      1510.4   1430-  1665   4.8       92.1  77.2-100.9   7.1
+llama.cpp-mkl kv=f32 fa=off nommap           f32        1342.7   1098-  1584   9.8       92.3  68.1-101.1   8.8
+llama.cpp-mkl kv=f32 fa=off bind             f32        1319.9   1041-  1649  12.7       85.6  63.2-110.9  12.5
+llama.cpp-mkl kv=f32 fa=off                  f32        1309.8   1163-  1596   8.6       88.4  76.8- 99.6   8.6
+llama.cpp-mkl kv=f32 fa=off active           f32        1302.7    930-  1443  11.3       87.9  66.8- 94.7  10.1
+llama.cpp kv=f32 fa=off bind                 f32        1297.1   1167-  1478   7.8       88.0  75.5- 98.2   7.6
+llama.cpp kv=f32 fa=off                      f32        1294.4   1048-  1439   8.6       90.6  68.4- 99.5   9.4
+llama.cpp kv=f16 fa=off                      f16kv      1268.2   1183-  1511   7.7       87.8  75.7-100.2   7.5
+candle mkl pool1 thp                         f32        1229.3   1028-  1506   8.6       77.7  72.9- 84.0   4.1
+candle mkl pool1                             f32        1197.3   1064-  1291   5.7       76.2  69.5- 79.7   3.6
+candle mkl                                   f32         958.2    642-  1339  18.6       74.7  55.8- 85.8   9.6
+candle mkl KMP_BLOCKTIME=0                   f32         889.2    838-  1007   4.7       39.4  37.9- 40.6   2.1
+candle mkl no-pretranspose                   f32         886.2    728-  1173  15.1       75.4  62.8- 88.1   8.5
+candle default                               f32         523.8    459-   574   6.4       25.6  21.8- 27.3   5.3
+distinct generated sequences over all runs: 1
+
+prefill: ours vs every competitor configuration (alpha_stage1 = 0.0025, floor 1.03)
+  llama.cpp-mkl kv=f16 fa=on nommap            HL 1.531 lower99.75% 1.403 (t 1.401) p 6.1e-05 win 1.00 min ratio 1.279 trend z +0.93
+  llama.cpp-mkl kv=f16 fa=on mkl-nodynamic     HL 1.568 lower99.75% 1.373 (t 1.385) p 6.1e-05 win 1.00 min ratio 1.270 trend z -1.59
+  llama.cpp-mkl kv=f16 fa=on nommap thp        HL 1.570 lower99.75% 1.365 (t 1.379) p 6.1e-05 win 1.00 min ratio 1.235 trend z +0.05
+  llama.cpp-mkl kv=f16 fa=on bind              HL 1.582 lower99.75% 1.476 (t 1.440) p 6.1e-05 win 1.00 min ratio 1.385 trend z +0.60
+  llama.cpp-mkl kv=f16 fa=on nommap thp bind   HL 1.588 lower99.75% 1.422 (t 1.412) p 6.1e-05 win 1.00 min ratio 1.292 trend z -1.15
+  llama.cpp kv=f16 fa=on                       HL 1.611 lower99.75% 1.435 (t 1.431) p 6.1e-05 win 1.00 min ratio 1.315 trend z +0.16
+  llama.cpp-mkl kv=f16 fa=on iomp              HL 1.635 lower99.75% 1.546 (t 1.536) p 6.1e-05 win 1.00 min ratio 1.492 trend z -0.60
+  llama.cpp kv=f16 fa=on bind                  HL 1.644 lower99.75% 1.470 (t 1.472) p 6.1e-05 win 1.00 min ratio 1.300 trend z -1.26
+  llama.cpp-mkl kv=f16 fa=on active bind       HL 1.665 lower99.75% 1.465 (t 1.466) p 6.1e-05 win 1.00 min ratio 1.374 trend z -1.15
+  llama.cpp-mkl kv=f16 fa=on active            HL 1.669 lower99.75% 1.433 (t 1.438) p 6.1e-05 win 1.00 min ratio 1.168 trend z -0.05
+  llama.cpp kv=f16 fa=on active bind           HL 1.671 lower99.75% 1.478 (t 1.504) p 6.1e-05 win 1.00 min ratio 1.314 trend z -1.04
+  llama.cpp-mkl kv=f16 fa=on                   HL 1.745 lower99.75% 1.594 (t 1.576) p 6.1e-05 win 1.00 min ratio 1.416 trend z +0.27
+  llama.cpp-mkl kv=f32 fa=off                  HL 1.883 lower99.75% 1.688 (t 1.685) p 6.1e-05 win 1.00 min ratio 1.525 trend z -0.71
+  llama.cpp-mkl kv=f32 fa=off bind             HL 1.901 lower99.75% 1.717 (t 1.706) p 6.1e-05 win 1.00 min ratio 1.587 trend z -2.03
+  llama.cpp-mkl kv=f32 fa=off nommap           HL 1.911 lower99.75% 1.643 (t 1.626) p 6.1e-05 win 1.00 min ratio 1.435 trend z -0.49
+  llama.cpp kv=f32 fa=off                      HL 1.931 lower99.75% 1.764 (t 1.761) p 6.1e-05 win 1.00 min ratio 1.646 trend z -0.60
+  llama.cpp kv=f16 fa=off                      HL 1.945 lower99.75% 1.702 (t 1.731) p 6.1e-05 win 1.00 min ratio 1.493 trend z +0.82
+  llama.cpp kv=f32 fa=off bind                 HL 1.949 lower99.75% 1.723 (t 1.736) p 6.1e-05 win 1.00 min ratio 1.527 trend z -0.49
+  llama.cpp-mkl kv=f32 fa=off active           HL 1.976 lower99.75% 1.782 (t 1.769) p 6.1e-05 win 1.00 min ratio 1.564 trend z -1.70
+  candle mkl pool1 thp                         HL 2.042 lower99.75% 1.790 (t 1.797) p 6.1e-05 win 1.00 min ratio 1.499 trend z -0.05
+  candle mkl pool1                             HL 2.116 lower99.75% 1.958 (t 1.979) p 6.1e-05 win 1.00 min ratio 1.882 trend z -1.15
+  candle mkl                                   HL 2.708 lower99.75% 2.230 (t 2.259) p 6.1e-05 win 1.00 min ratio 1.854 trend z -2.14
+  candle mkl no-pretranspose                   HL 2.821 lower99.75% 2.414 (t 2.472) p 6.1e-05 win 1.00 min ratio 2.208 trend z +0.05
+  candle mkl KMP_BLOCKTIME=0                   HL 2.838 lower99.75% 2.534 (t 2.572) p 6.1e-05 win 1.00 min ratio 2.241 trend z +0.49
+  candle default                               HL 4.892 lower99.75% 4.428 (t 4.488) p 6.1e-05 win 1.00 min ratio 3.932 trend z -0.49
+
+decode: ours vs every competitor configuration (alpha_stage1 = 0.0025, floor 1.03)
+  llama.cpp-mkl kv=f16 fa=on nommap thp        HL 1.659 lower99.75% 1.536 (t 1.537) p 6.1e-05 win 1.00 min ratio 1.405 trend z -0.60
+  llama.cpp-mkl kv=f16 fa=on nommap            HL 1.678 lower99.75% 1.547 (t 1.553) p 6.1e-05 win 1.00 min ratio 1.455 trend z +1.37
+  llama.cpp-mkl kv=f16 fa=on nommap thp bind   HL 1.685 lower99.75% 1.552 (t 1.530) p 6.1e-05 win 1.00 min ratio 1.471 trend z +0.49
+  llama.cpp-mkl kv=f32 fa=off nommap           HL 1.692 lower99.75% 1.574 (t 1.563) p 6.1e-05 win 1.00 min ratio 1.479 trend z +0.27
+  llama.cpp-mkl kv=f16 fa=on mkl-nodynamic     HL 1.705 lower99.75% 1.562 (t 1.532) p 6.1e-05 win 1.00 min ratio 1.406 trend z -1.48
+  llama.cpp-mkl kv=f16 fa=on bind              HL 1.713 lower99.75% 1.591 (t 1.605) p 6.1e-05 win 1.00 min ratio 1.546 trend z +0.27
+  llama.cpp kv=f16 fa=on                       HL 1.714 lower99.75% 1.560 (t 1.575) p 6.1e-05 win 1.00 min ratio 1.480 trend z +0.49
+  llama.cpp-mkl kv=f16 fa=on active            HL 1.734 lower99.75% 1.580 (t 1.598) p 6.1e-05 win 1.00 min ratio 1.394 trend z -0.16
+  llama.cpp-mkl kv=f16 fa=on iomp              HL 1.734 lower99.75% 1.615 (t 1.625) p 6.1e-05 win 1.00 min ratio 1.493 trend z -0.93
+  llama.cpp kv=f32 fa=off bind                 HL 1.767 lower99.75% 1.573 (t 1.599) p 6.1e-05 win 1.00 min ratio 1.417 trend z -0.38
+  llama.cpp-mkl kv=f16 fa=on                   HL 1.768 lower99.75% 1.638 (t 1.640) p 6.1e-05 win 1.00 min ratio 1.592 trend z -0.16
+  llama.cpp kv=f16 fa=on active bind           HL 1.772 lower99.75% 1.614 (t 1.634) p 6.1e-05 win 1.00 min ratio 1.435 trend z -0.38
+  llama.cpp kv=f32 fa=off                      HL 1.772 lower99.75% 1.620 (t 1.613) p 6.1e-05 win 1.00 min ratio 1.507 trend z -0.27
+  llama.cpp-mkl kv=f16 fa=on active bind       HL 1.774 lower99.75% 1.634 (t 1.643) p 6.1e-05 win 1.00 min ratio 1.472 trend z -0.49
+  llama.cpp-mkl kv=f32 fa=off                  HL 1.774 lower99.75% 1.632 (t 1.643) p 6.1e-05 win 1.00 min ratio 1.486 trend z -1.15
+  llama.cpp kv=f16 fa=off                      HL 1.788 lower99.75% 1.578 (t 1.608) p 6.1e-05 win 1.00 min ratio 1.390 trend z +0.49
+  llama.cpp kv=f16 fa=on bind                  HL 1.789 lower99.75% 1.574 (t 1.607) p 6.1e-05 win 1.00 min ratio 1.364 trend z -0.60
+  llama.cpp-mkl kv=f32 fa=off bind             HL 1.800 lower99.75% 1.636 (t 1.637) p 6.1e-05 win 1.00 min ratio 1.522 trend z -1.70
+  llama.cpp-mkl kv=f32 fa=off active           HL 1.837 lower99.75% 1.649 (t 1.664) p 6.1e-05 win 1.00 min ratio 1.471 trend z -1.04
+  candle mkl pool1 thp                         HL 1.999 lower99.75% 1.841 (t 1.851) p 6.1e-05 win 1.00 min ratio 1.658 trend z +1.37
+  candle mkl pool1                             HL 2.049 lower99.75% 1.913 (t 1.920) p 6.1e-05 win 1.00 min ratio 1.818 trend z +0.93
+  candle mkl                                   HL 2.075 lower99.75% 1.897 (t 1.906) p 6.1e-05 win 1.00 min ratio 1.745 trend z -0.27
+  candle mkl no-pretranspose                   HL 2.094 lower99.75% 1.916 (t 1.918) p 6.1e-05 win 1.00 min ratio 1.797 trend z +0.05
+  candle mkl KMP_BLOCKTIME=0                   HL 3.959 lower99.75% 3.655 (t 3.671) p 6.1e-05 win 1.00 min ratio 3.459 trend z +1.81
+  candle default                               HL 6.167 lower99.75% 5.642 (t 5.669) p 6.1e-05 win 1.00 min ratio 5.105 trend z +0.93

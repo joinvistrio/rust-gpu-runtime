@@ -1,0 +1,2 @@
+prefill median ratio 1.072 [1.020..1.202] wins 20/24 medians r4 2526.8 r3 2335.0
+decode median ratio 1.221 [1.145..1.266] wins 22/24 medians r4 167.8 r3 138.2

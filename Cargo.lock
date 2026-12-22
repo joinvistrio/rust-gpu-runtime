@@ -148,6 +148,14 @@ name = "runtime-core"
 version = "0.1.0"
 
 [[package]]
+name = "runtime-fast"
+version = "0.1.0"
+dependencies = [
+ "runtime-model",
+ "runtime-reference",
+]
+
+[[package]]
 name = "runtime-inference"
 version = "0.1.0"
 dependencies = [

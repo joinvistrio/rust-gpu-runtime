@@ -1,0 +1,64 @@
+{
+ "ours": "runtime-fast",
+ "screen_files": [
+  "results/round4_screen.json"
+ ],
+ "screen_rounds": 14,
+ "early": {
+  "prefill vs llama.cpp": {
+   "pass": true,
+   "max_p": 6.103515625e-05,
+   "configs": 19
+  },
+  "decode vs llama.cpp": {
+   "pass": true,
+   "max_p": 6.103515625e-05,
+   "configs": 19
+  },
+  "prefill vs candle": {
+   "pass": true,
+   "max_p": 6.103515625e-05,
+   "configs": 6
+  },
+  "decode vs candle": {
+   "pass": true,
+   "max_p": 6.103515625e-05,
+   "configs": 6
+  }
+ },
+ "candidates": {
+  "prefill vs llama.cpp": [
+   "llama.cpp-mkl kv=f16 fa=on mkl-nodynamic"
+  ],
+  "decode vs llama.cpp": [
+   "llama.cpp-mkl kv=f16 fa=on nommap thp"
+  ],
+  "prefill vs candle": [
+   "candle mkl pool1 thp"
+  ],
+  "decode vs candle": [
+   "candle mkl pool1 thp"
+  ]
+ },
+ "constants": {
+  "alpha_total": 0.05,
+  "alpha_stage1": 0.0025,
+  "alpha_stage2": 0.04,
+  "floor": 1.03,
+  "min_win": 0.6666666666666666,
+  "window": 0.1,
+  "top_k": 3,
+  "min_screen_rounds": 12,
+  "min_screen_rounds_long": 14,
+  "min_R": 20,
+  "design_lead": 1.1,
+  "design_power": 0.9,
+  "design_sd": 0.13
+ },
+ "complete": true,
+ "confirm_configs": [
+  "runtime-fast"
+ ],
+ "R": 0,
+ "design_sd": 0.13
+}

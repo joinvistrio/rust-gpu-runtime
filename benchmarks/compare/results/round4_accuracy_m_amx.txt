@@ -1,0 +1,4 @@
+model /home/claude/bench-models/m sha256 4d1107c40255854a  vocab 16384
+oracle last-token logits: std 1.0167  argmax 13296  runner-up 6721  top-2 gap 9.1603e-02  (cached)
+tier f32: tolerance max|err| <= 5e-05 * std = 5.084e-05; argmax guaranteed when gap > 2*tol = 1.017e-04
+runtime-fast-amx     max|err|=6.006e-06  rms=1.264e-06  err/std=5.907e-06  argmax=13296  tol=5.084e-05  PASS
