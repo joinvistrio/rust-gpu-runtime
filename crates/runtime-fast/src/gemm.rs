@@ -44,8 +44,9 @@
 //!   threads own contiguous panel ranges (work stealing at the end); `k` in
 //!   slices of at most 1024; activations broadcast either straight from `a`
 //!   or from a per-thread packed copy (chosen by the row stride's L1 set
-//!   aliasing); `12 x 32` register tile (24 zmm accumulators, ~90% of FMA
-//!   peak per core); the next weight micro-panel is prefetched into L2.
+//!   aliasing); `14 x 32` register tile (28 zmm accumulators, ~95% of FMA
+//!   peak per core), rows cut into balanced blocks; the next weight
+//!   micro-panel is prefetched into L2.
 //!   Tuning knobs (read once): `RGR_GEMM_KC` (max `k` slice, default 1024),
 //!   `RGR_GEMM_APACK=auto|private|none`.
 //! - Larger `m` on AVX2 / scalar, and on AVX-512 with `RGR_GEMM_R1=1` (the
@@ -752,13 +753,20 @@ fn prefill_r1(
     });
 }
 
-/// Rows per register tile of the AVX-512 prefill kernel (`12 x 32`: 24 zmm
-/// accumulators, 2 B vectors, broadcasts from memory).
-const MR512: usize = 12;
+/// Maximum rows per register tile of the AVX-512 prefill kernel (`14 x 32`:
+/// 28 zmm accumulators, 2 B vectors, 1 broadcast register).
+const MR512: usize = 14;
 /// `k` group of the packed activation layout (see [`prefill_avx512`]).
 const KG: usize = 16;
 /// Default maximum `k` slice of the AVX-512 prefill path.
 const KC512: usize = 1024;
+
+/// First row of row block `ib` of `nib` balanced blocks over `m` rows
+/// (`nib = m.div_ceil(MR512)`: every block has `m / nib` or one more rows,
+/// at most [`MR512`]; e.g. `m = 128`: 8 blocks of 13 and 2 of 12).
+fn block_start(ib: usize, nib: usize, m: usize) -> usize {
+    ib * m / nib
+}
 
 /// `k` slice length of the AVX-512 prefill path: `RGR_GEMM_KC` (rounded to
 /// a multiple of [`KG`]) or [`KC512`]; `k` is cut into equal slices of at
@@ -902,27 +910,34 @@ fn next_item(ranges: &[Padded<AtomicU64>], t: usize) -> Option<(usize, bool)> {
 
 /// AVX-512 prefill path (`m > 8`).
 ///
+/// - Rows are cut into `m.div_ceil(14)` balanced blocks of at most
+///   [`MR512`] rows (see [`block_start`]).
 /// - Work items are output panels (`NR = 32` columns, all of `k`), split
-///   into two row segments when `k` fits one slice (finer load balancing);
-///   the loops support groups of `g` panels per item, currently 1. For
-///   SwiGlu a panel is a (gate, up) pair.
+///   into two row segments when there are at least 4 row blocks (finer load
+///   balancing). For SwiGlu a panel is a (gate, up) pair.
 ///   Thread `t` owns a contiguous range of items (each thread streams its
 ///   own contiguous part of the weight; every weight byte is read from
 ///   memory once), takes items from its front and, when done, steals from
 ///   the back of the other ranges (robust to a preempted thread).
-/// - `k` is cut into equal slices of at most [`KC512`] (one slice for
-///   `k = 1024`, three for 2816). Per item: for each slice, for each panel,
-///   the `kc x 32` weight micro-panel (from L2) is multiplied against every
-///   block of [`MR512`] rows with the `12 x 32` kernel; the next
-///   micro-panel the thread will use is prefetched into L2 meanwhile,
-///   spread over the row blocks.
+/// - `k` is cut into equal slices of at most [`KC512`] (`RGR_GEMM_KC`).
+///   Per item: for each slice, the `kc x 32` weight micro-panel is
+///   multiplied against every row block of the segment with the `rows x 32`
+///   kernel (16-step unrolled `k` groups), accumulating into a per-thread
+///   contiguous `m x 32` tile (row stride 128 bytes: the output's row
+///   stride is a multiple of 4 KiB for the decoder's shapes, so its tile
+///   rows would all share one L1 set); the next micro-panel the thread will
+///   use is prefetched into L2 meanwhile, spread over the row blocks. After
+///   the last slice the epilogue (store, residual add or SwiGLU) writes the
+///   segment's rows of the output.
 /// - Activations (see [`APack`]): broadcast from the row-major input, or
 ///   from a private per-thread copy laid out as `[k/KG][rows][KG]`
 ///   (contiguous 64-byte row segments: no 4 KiB-stride L1 set conflicts),
 ///   written by the first kernel call that uses each block (the copy is
 ///   fused into the kernel). No extra dispatch or barrier either way.
-/// - Each output element is computed by one kernel call per slice in a
-///   fixed order: results are bitwise independent of the thread count.
+/// - Each output element is computed by one kernel call per slice in a fixed
+///   order, then the epilogue uses the complete product once (a residual is
+///   added after all slices): results are bitwise independent of the thread
+///   count.
 #[cfg(target_arch = "x86_64")]
 fn prefill_avx512(
     a: &[f32],
@@ -936,40 +951,24 @@ fn prefill_avx512(
     let n = w.n;
     let panels = n.div_ceil(NR);
     // "Panels" below are gate panels for SwiGlu (up panel = + `parts_off`).
-    let (npan, parts_off) = if epi == Epi::SwiGlu {
-        (panels / 2, panels / 2)
+    let (npan, parts_off, nparts) = if epi == Epi::SwiGlu {
+        (panels / 2, panels / 2, 2)
     } else {
-        (panels, 0)
+        (panels, 0, 1)
     };
     let threads = pool.threads();
     let kcs = kc_slice(k);
     let nq = k.div_ceil(kcs);
-    // Panels per work item. Groups of 4 (reusing each activation slice
-    // across panels while it is in L2) measured ~3% faster on a quiet
-    // machine for k = 2816 but up to 25% slower under contention (coarse
-    // items balance badly), so one panel per item.
-    let g = 1;
-    let ngroups = npan.div_ceil(g);
     let nib = m.div_ceil(MR512);
-    // Row segments per panel: finer items for load balancing (a thread that
-    // starts late or runs slow is covered by stealing half a panel). Only
-    // with one k slice: with several, the second segment would re-stream
-    // the group's weights after they left L2.
-    let nseg = if nib >= 4 && nq == 1 { 2 } else { 1 };
-    let items = ngroups * nseg;
+    let nseg = if nib >= 4 { 2 } else { 1 };
+    let items = npan * nseg;
     let mode = APack::from_env().choose(k);
     // Packed copy size: full slices plus the last one rounded up to KG.
     let last_kc = k - (nq - 1) * kcs;
     let apk_len = m * ((nq - 1) * kcs + last_kc.next_multiple_of(KG));
-    // SwiGlu: per thread and per panel of a group, `m x NR` gate, up and
-    // result tiles (gate and up accumulated over the k slices; one
-    // `silu_mul` call per segment of rows, then rows copied out).
-    let ep_stride = g * m * 3 * NR;
-    let epi_len = if epi == Epi::SwiGlu {
-        threads * ep_stride
-    } else {
-        0
-    };
+    // Per thread: `nparts` accumulation tiles of `m x NR` (gate and up for
+    // SwiGlu), plus the SwiGlu result tile.
+    let ct_stride = (nparts + usize::from(epi == Epi::SwiGlu)) * m * NR;
     SCRATCH.with(|sc| {
         let mut sc = sc.borrow_mut();
         let sc = &mut *sc;
@@ -978,11 +977,7 @@ fn prefill_avx512(
         } else {
             0
         };
-        let epib = if epi_len > 0 {
-            Scratch::buf(&mut sc.epi, epi_len) as usize
-        } else {
-            0
-        };
+        let ctb = Scratch::buf(&mut sc.epi, threads * ct_stride) as usize;
         if sc.ranges.len() < threads {
             sc.ranges.resize_with(threads, || Padded(AtomicU64::new(0)));
         }
@@ -1002,19 +997,17 @@ fn prefill_avx512(
             let rot = t * nib / threads;
             let apk_t = (apk as *mut f32).wrapping_add(t * apk_len);
             let mut packed = vec![false; if mode == APack::Private { nq * nib } else { 0 }];
-            let ep_t = (epib as *mut f32).wrapping_add(t * ep_stride);
+            let ct = (ctb as *mut f32).wrapping_add(t * ct_stride);
             while let Some((it, own)) = next_item(ranges, t) {
-                let (pg, seg) = (it / nseg, it % nseg);
-                let p0 = pg * g;
-                let p1 = (p0 + g).min(npan);
+                let (p, seg) = (it / nseg, it % nseg);
                 let (ib0, ib1) = (nib * seg / nseg, nib * (seg + 1) / nseg);
                 let nb = ib1 - ib0;
-                // First panel of the next group this thread most likely
-                // runs (its own range is processed in order).
+                // Next panel this thread most likely streams (its own range
+                // is processed in order).
                 let next = if own {
                     let s = ranges[t].0.load(Ordering::Relaxed);
                     let b = (s >> 32) as usize;
-                    ((pg + 1) * nseg < b).then_some((pg + 1) * g)
+                    ((p + 1) * nseg < b).then_some(p + 1)
                 } else {
                     None
                 };
@@ -1022,114 +1015,116 @@ fn prefill_avx512(
                     let pc = q * kcs;
                     let kc = kcs.min(k - pc);
                     let kcp = kc.next_multiple_of(KG);
-                    for p in p0..p1 {
-                        let ep = ep_t.wrapping_add((p - p0) * m * 3 * NR);
-                        // Next micro-panel in this thread's order.
-                        let pf_at = if p + 1 < p1 {
-                            Some((p + 1, pc))
-                        } else if q + 1 < nq {
-                            Some((p0, pc + kcs))
-                        } else {
-                            next.map(|x| (x, 0))
-                        };
-                        let pf_kc = pf_at.map_or(0, |(_, ppc)| kcs.min(k - ppc));
-                        let pf_total = pf_kc * NR / 16;
-                        let pf_per = pf_total.div_ceil(nib);
-                        let nparts = if epi == Epi::SwiGlu { 2 } else { 1 };
-                        for idx in 0..nb {
-                            let ib = ib0 + (rot + idx) % nb;
-                            let r0 = ib * MR512;
-                            let rows = MR512.min(m - r0);
-                            // First use of this block by this thread:
-                            // the first kernel call packs it on the fly.
-                            let pack_now = mode == APack::Private && !packed[q * nib + ib];
-                            if pack_now {
-                                packed[q * nib + ib] = true;
-                            }
-                            let pf_from = (ib * pf_per).min(pf_total);
-                            let pf_lines = pf_per.min(pf_total - pf_from);
-                            for part in 0..nparts {
-                                let panel = p + part * parts_off;
-                                let pf = match pf_at {
-                                    Some((pp, ppc)) => (wp as *const f32).wrapping_add(
-                                        (pp + part * parts_off) * NR * k + ppc * NR + pf_from * 16,
-                                    ),
-                                    None => wp as *const f32,
+                    // Next micro-panel in this thread's order.
+                    let pf_at = if q + 1 < nq {
+                        Some((p, pc + kcs))
+                    } else if seg + 1 == nseg {
+                        next.map(|x| (x, 0))
+                    } else {
+                        None
+                    };
+                    let pf_kc = pf_at.map_or(0, |(_, ppc)| kcs.min(k - ppc));
+                    let pf_total = pf_kc * NR / 16;
+                    let pf_per = pf_total.div_ceil(nb);
+                    for idx in 0..nb {
+                        let ib = ib0 + (rot + idx) % nb;
+                        let r0 = block_start(ib, nib, m);
+                        let rows = block_start(ib + 1, nib, m) - r0;
+                        // First use of this block by this thread: the
+                        // first kernel call packs it on the fly.
+                        let pack_now = mode == APack::Private && !packed[q * nib + ib];
+                        if pack_now {
+                            packed[q * nib + ib] = true;
+                        }
+                        let pf_from = (idx * pf_per).min(pf_total);
+                        let pf_lines = pf_per.min(pf_total - pf_from);
+                        for part in 0..nparts {
+                            let panel = p + part * parts_off;
+                            let pf = match pf_at {
+                                Some((pp, ppc)) => (wp as *const f32).wrapping_add(
+                                    (pp + part * parts_off) * NR * k + ppc * NR + pf_from * 16,
+                                ),
+                                None => wp as *const f32,
+                            };
+                            // SAFETY: the activation block (row-major in
+                            // `a`, or packed above by this thread) and the
+                            // `kc x NR` micro-panel of `panel` are in
+                            // bounds; the tile rows `r0..r0+rows` of part
+                            // `part` belong to this thread.
+                            unsafe {
+                                let src = (ap as *const f32).add(r0 * k + pc);
+                                let (kmode, apb) = if mode != APack::Private {
+                                    (x86::MODE_ROW, src)
+                                } else if pack_now && part == 0 {
+                                    (
+                                        x86::MODE_PACK,
+                                        apk_t.add(q * m * kcs + r0 * kcp) as *const f32,
+                                    )
+                                } else {
+                                    (
+                                        x86::MODE_PACKED,
+                                        apk_t.add(q * m * kcs + r0 * kcp) as *const f32,
+                                    )
                                 };
-                                // SAFETY: the activation block (row-major in
-                                // `a`, or packed above by this thread) and
-                                // the `kc x NR` micro-panel of `panel` are in
-                                // bounds; the output tile (rows `r0..r0+rows`
-                                // of this panel's columns, or this thread's
-                                // epilogue tile) is written only by the
-                                // thread that took this item.
-                                unsafe {
-                                    let src = (ap as *const f32).add(r0 * k + pc);
-                                    let (kmode, apb) = if mode != APack::Private {
-                                        (x86::MODE_ROW, src)
-                                    } else if pack_now && part == 0 {
-                                        (
-                                            x86::MODE_PACK,
-                                            apk_t.add(q * m * kcs + r0 * kcp) as *const f32,
-                                        )
-                                    } else {
-                                        (
-                                            x86::MODE_PACKED,
-                                            apk_t.add(q * m * kcs + r0 * kcp) as *const f32,
-                                        )
-                                    };
-                                    let b = (wp as *const f32).add(panel * NR * k + pc * NR);
-                                    let (c, ldc, ncols, accumulate) = if epi == Epi::SwiGlu {
-                                        (ep.add(part * m * NR + r0 * NR), NR, NR, q > 0)
+                                let b = (wp as *const f32).add(panel * NR * k + pc * NR);
+                                let tile = ct.add(part * m * NR + r0 * NR);
+                                // Output: the thread's tile (SwiGlu, or not
+                                // the last slice), else the output rows,
+                                // adding the tile of the earlier slices.
+                                let (c, ldc, ncols, accumulate, cin) =
+                                    if epi == Epi::SwiGlu || q + 1 < nq {
+                                        (tile, NR, NR, q > 0, std::ptr::null())
                                     } else {
                                         (
                                             (outp as *mut f32).add(r0 * n + panel * NR),
                                             n,
                                             NR.min(n - panel * NR),
-                                            q > 0 || epi == Epi::Acc,
+                                            epi == Epi::Acc,
+                                            if q > 0 {
+                                                tile as *const f32
+                                            } else {
+                                                std::ptr::null()
+                                            },
                                         )
                                     };
-                                    x86::pk_avx512_dyn(
-                                        kmode,
-                                        rows,
-                                        kc,
-                                        apb,
-                                        k,
-                                        src,
-                                        b,
-                                        c,
-                                        ldc,
-                                        ncols,
-                                        accumulate,
-                                        pf,
-                                        if pf_at.is_some() { pf_lines } else { 0 },
-                                    );
-                                }
+                                x86::pk_avx512_dyn(
+                                    kmode,
+                                    rows,
+                                    kc,
+                                    apb,
+                                    k,
+                                    src,
+                                    b,
+                                    c,
+                                    ldc,
+                                    ncols,
+                                    accumulate,
+                                    cin,
+                                    pf,
+                                    if pf_at.is_some() { pf_lines } else { 0 },
+                                );
                             }
                         }
-                        if epi == Epi::SwiGlu && q + 1 == nq {
-                            let (r_lo, r_hi) = (ib0 * MR512, (ib1 * MR512).min(m));
-                            let len = (r_hi - r_lo) * NR;
-                            // SAFETY: this thread's tiles for panel `p` hold
-                            // `m x NR` floats each (gate, up, result); output
-                            // rows `r_lo..r_hi`, columns `[p*NR, p*NR+NR)`
-                            // belong to this item only.
-                            unsafe {
-                                let gt = std::slice::from_raw_parts(ep.add(r_lo * NR), len);
-                                let up = std::slice::from_raw_parts(ep.add((m + r_lo) * NR), len);
-                                let res = std::slice::from_raw_parts_mut(
-                                    ep.add((2 * m + r_lo) * NR),
-                                    len,
-                                );
-                                crate::ops::silu_mul(gt, up, res);
-                                for (r, row) in (r_lo..r_hi).zip(res.chunks_exact(NR)) {
-                                    std::ptr::copy_nonoverlapping(
-                                        row.as_ptr(),
-                                        (outp as *mut f32).add(r * half + p * NR),
-                                        NR,
-                                    );
-                                }
-                            }
+                    }
+                }
+                // SwiGlu epilogue for this segment's rows.
+                if epi == Epi::SwiGlu {
+                    let (r_lo, r_hi) = (block_start(ib0, nib, m), block_start(ib1, nib, m));
+                    let len = (r_hi - r_lo) * NR;
+                    // SAFETY: this thread's tiles hold `m x NR` floats each
+                    // (gate, up, result); output rows `r_lo..r_hi`, columns
+                    // `[p*NR, p*NR+NR)` belong to this item only.
+                    unsafe {
+                        let gate = std::slice::from_raw_parts(ct.add(r_lo * NR), len);
+                        let up = std::slice::from_raw_parts(ct.add((m + r_lo) * NR), len);
+                        let res = std::slice::from_raw_parts_mut(ct.add((2 * m + r_lo) * NR), len);
+                        crate::ops::silu_mul(gate, up, res);
+                        for (r, row) in (r_lo..r_hi).zip(res.chunks_exact(NR)) {
+                            std::ptr::copy_nonoverlapping(
+                                row.as_ptr(),
+                                (outp as *mut f32).add(r * half + p * NR),
+                                NR,
+                            );
                         }
                     }
                 }
@@ -1376,17 +1371,20 @@ mod x86 {
         unsafe { go!(1 2 3 4 5 6 7 8) }
     }
 
-    /// AVX-512 prefill kernel: the `MR x 32` tile `C (+)= A * B` with `A`
-    /// as selected by `MODE` (see the `MODE_*` constants) and `B` a
-    /// `kc x 32` micro-panel (row stride `NR`). 2*MR zmm accumulators, two B
-    /// vectors per `p`, broadcasts straight from memory. While computing, the
-    /// first `pf_lines` 64-byte lines from `pf` are prefetched into L2,
-    /// spread over the `k` groups.
+    /// AVX-512 prefill kernel: the `MR x 32` tile `C = [C +] ([Cin] + A * B)`
+    /// with `A` as selected by `MODE` (see the `MODE_*` constants), `B` a
+    /// `kc x 32` micro-panel (row stride `NR`), `Cin` (if not null) an
+    /// `MR x 32` tile of row stride `NR` and `C` added when `accumulate`.
+    /// 2*MR zmm accumulators, two B vectors per `p`, broadcasts from memory,
+    /// `k` in fully unrolled groups of `KG`. While computing, the first
+    /// `pf_lines` 64-byte lines from `pf` are prefetched into L2, spread over
+    /// the groups.
     ///
     /// # Safety
     /// AVX-512F must be available; `a` readable for `MR * kc.next_multiple_of(KG)`
-    /// floats, `b` for `kc * NR`, `c` writable (and readable with
-    /// `accumulate`) for `MR` rows of stride `ldc` and `ncols <= 32` columns.
+    /// floats, `b` for `kc * NR`, `cin` (if not null) for `MR * NR`, `c`
+    /// writable (and readable with `accumulate`) for `MR` rows of stride
+    /// `ldc` and `ncols <= 32` columns.
     #[target_feature(enable = "avx512f")]
     #[allow(clippy::too_many_arguments)]
     unsafe fn pk_avx512<const MR: usize, const MODE: u8>(
@@ -1399,6 +1397,7 @@ mod x86 {
         ldc: usize,
         ncols: usize,
         accumulate: bool,
+        cin: *const f32,
         pf: *const f32,
         pf_lines: usize,
     ) {
@@ -1407,6 +1406,14 @@ mod x86 {
         // extents; masked loads/stores never touch masked-off lanes;
         // prefetches are hints and never fault.
         unsafe {
+            if !cin.is_null() {
+                // Start from `Cin` (adding it at the end instead makes the
+                // register allocator spill the accumulators in the loop).
+                for (i, acc_i) in acc.iter_mut().enumerate() {
+                    acc_i[0] = _mm512_loadu_ps(cin.add(i * NR));
+                    acc_i[1] = _mm512_loadu_ps(cin.add(i * NR + 16));
+                }
+            }
             #[inline(always)]
             unsafe fn step<const MR: usize>(
                 ag: *const f32,
@@ -1434,19 +1441,27 @@ mod x86 {
             let ags = if row { KG } else { MR * KG };
             /// Groups ahead for the source prefetch of `MODE_PACK`.
             const SRC_AHEAD: usize = 4;
-            for g in 0..groups {
-                let ag = a.add(g * ags);
-                let bg = b.add(g * KG * NR);
+            // Pointer bumps per group and a fully unrolled group (constant
+            // offsets, no per-`k` loop counter or address arithmetic: the
+            // integer uops would compete with the FMAs for ports 0 and 5).
+            let mut ag = a;
+            let mut bg = b;
+            for _ in 0..groups {
                 if MODE == MODE_PACK {
                     // Copy this group's 64-byte row segments into the
                     // packed block (broadcast from there: contiguous, no
                     // set conflicts) and prefetch the source a few groups
                     // ahead (the source rows were usually written by other
                     // cores, so they come from far away).
+                    // The copy is opaque to the compiler (`copy_line`):
+                    // otherwise it forwards the copied vectors into the
+                    // broadcasts below as lane shuffles, which run on port
+                    // 5 next to the FMAs, and spills.
                     let d = ag as *mut f32;
+                    let g = ag.offset_from(a) as usize / ags;
                     for i in 0..MR {
                         let sp = src.add(i * lda + g * KG);
-                        _mm512_storeu_ps(d.add(i * KG), _mm512_loadu_ps(sp));
+                        copy_line(sp, d.add(i * KG));
                         _mm_prefetch::<_MM_HINT_T0>(sp.wrapping_add(SRC_AHEAD * KG) as *const i8);
                     }
                 }
@@ -1455,12 +1470,15 @@ mod x86 {
                     _mm_prefetch::<_MM_HINT_T1>(pf.wrapping_add(pf_done * 16) as *const i8);
                     pf_done += 1;
                 }
-                for u in 0..KG {
-                    step::<MR>(ag.add(u), ars, bg.add(u * NR), &mut acc);
+                macro_rules! steps {
+                    ($($u:literal)*) => {
+                        $( step::<MR>(ag.add($u), ars, bg.add($u * NR), &mut acc); )*
+                    };
                 }
+                steps!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+                ag = ag.add(ags);
+                bg = bg.add(KG * NR);
             }
-            let ag = a.add(groups * ags);
-            let bg = b.add(groups * KG * NR);
             if MODE == MODE_PACK && rem > 0 {
                 // Last partial group, zero-padded.
                 let d = ag as *mut f32;
@@ -1501,10 +1519,32 @@ mod x86 {
         }
     }
 
+    /// Copies 64 bytes from `src` to `dst` in one opaque `asm!` block (also a
+    /// compiler memory barrier: later loads of `dst` are real loads).
+    ///
+    /// # Safety
+    /// AVX-512F must be available; `src` readable and `dst` writable for 16
+    /// floats.
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    unsafe fn copy_line(src: *const f32, dst: *mut f32) {
+        // SAFETY: caller contract.
+        unsafe {
+            std::arch::asm!(
+                "vmovups {t}, zmmword ptr [{s}]",
+                "vmovups zmmword ptr [{d}], {t}",
+                s = in(reg) src,
+                d = in(reg) dst,
+                t = out(zmm_reg) _,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
     /// Dispatches `pk_avx512` on the runtime row count.
     ///
     /// # Safety
-    /// As `pk_avx512`; `1 <= mr <= 12`.
+    /// As `pk_avx512`; `1 <= mr <= 14`.
     #[target_feature(enable = "avx512f")]
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn pk_avx512_dyn(
@@ -1519,6 +1559,7 @@ mod x86 {
         ldc: usize,
         ncols: usize,
         accumulate: bool,
+        cin: *const f32,
         pf: *const f32,
         pf_lines: usize,
     ) {
@@ -1528,13 +1569,13 @@ mod x86 {
                     $(
                         $n => match mode {
                             MODE_PACKED => pk_avx512::<$n, MODE_PACKED>(
-                                kc, a, lda, src, b, c, ldc, ncols, accumulate, pf, pf_lines,
+                                kc, a, lda, src, b, c, ldc, ncols, accumulate, cin, pf, pf_lines,
                             ),
                             MODE_ROW => pk_avx512::<$n, MODE_ROW>(
-                                kc, a, lda, src, b, c, ldc, ncols, accumulate, pf, pf_lines,
+                                kc, a, lda, src, b, c, ldc, ncols, accumulate, cin, pf, pf_lines,
                             ),
                             _ => pk_avx512::<$n, MODE_PACK>(
-                                kc, a, lda, src, b, c, ldc, ncols, accumulate, pf, pf_lines,
+                                kc, a, lda, src, b, c, ldc, ncols, accumulate, cin, pf, pf_lines,
                             ),
                         },
                     )*
@@ -1543,7 +1584,7 @@ mod x86 {
             };
         }
         // SAFETY: forwarded contract.
-        unsafe { go!(1 2 3 4 5 6 7 8 9 10 11 12) }
+        unsafe { go!(1 2 3 4 5 6 7 8 9 10 11 12 13 14) }
     }
 
     /// AVX-512 GEMV: `c[0..ncols] = a[0..kc] . B` for one `kc x 32` panel,

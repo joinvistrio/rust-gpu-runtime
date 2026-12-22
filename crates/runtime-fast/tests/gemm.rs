@@ -345,24 +345,27 @@ fn swiglu_rejects_odd_n() {
 
 #[test]
 fn epilogues_deterministic_across_thread_counts() {
-    let (m, i, k) = (50, 96, 1024);
-    let a = data(m * k, 21);
-    let w = data(2 * i * k, 22);
-    let pw = PackedWeight::new(&w, 2 * i, k);
-    let base = data(m * 2 * i, 23);
-    for isa in Isa::supported() {
-        let mut first: Option<(Vec<f32>, Vec<f32>)> = None;
-        for t in 1..=4 {
-            let pool = Pool::new(t);
-            let mut sw = vec![0.0; m * i];
-            matmul_t_swiglu_isa(&a, m, k, &pw, &mut sw, &pool, isa);
-            let mut acc = base.clone();
-            matmul_t_acc_isa(&a, m, k, &pw, &mut acc, &pool, isa);
-            match &first {
-                None => first = Some((sw, acc)),
-                Some(f) => {
-                    assert_eq!(f.0, sw, "swiglu {isa:?} threads={t}");
-                    assert_eq!(f.1, acc, "acc {isa:?} threads={t}");
+    // One `k` slice, several slices (k > 1024), and a row count
+    // that does not split into equal tiles.
+    for (m, i, k) in [(50, 96, 1024), (128, 64, 2816), (17, 32, 2100)] {
+        let a = data(m * k, 21);
+        let w = data(2 * i * k, 22);
+        let pw = PackedWeight::new(&w, 2 * i, k);
+        let base = data(m * 2 * i, 23);
+        for isa in Isa::supported() {
+            let mut first: Option<(Vec<f32>, Vec<f32>)> = None;
+            for t in 1..=4 {
+                let pool = Pool::new(t);
+                let mut sw = vec![0.0; m * i];
+                matmul_t_swiglu_isa(&a, m, k, &pw, &mut sw, &pool, isa);
+                let mut acc = base.clone();
+                matmul_t_acc_isa(&a, m, k, &pw, &mut acc, &pool, isa);
+                match &first {
+                    None => first = Some((sw, acc)),
+                    Some(f) => {
+                        assert_eq!(f.0, sw, "swiglu {isa:?} threads={t}");
+                        assert_eq!(f.1, acc, "acc {isa:?} threads={t}");
+                    }
                 }
             }
         }
