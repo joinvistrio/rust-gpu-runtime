@@ -5,6 +5,12 @@ Companion to `fast-cpu-numerics.md` (called "NUM" below; same notation, `u = 2^-
 AMX-BF16 that splits every F32 operand into BF16 parts and sums partial products in F32
 with `TDPBF16PS`. Decode, attention scores, softmax, norms and the KV cache stay F32.
 
+**Status in the code** (`crates/runtime-fast/src/amx.rs`): opt-in, off by default. `RGR_FAST_AMX=1` turns it on for
+products with at least 32 rows; `RGR_FAST_AMX_PRODUCTS` = 6 (default), 4 or 3. With **6 products only weights with
+k ≤ 1024 are split**: beyond that it was slower than F32, so on m the down projection (k = 2816) stays F32
+in every layer; on s (k ≤ 704) nothing is excluded. 3 and 4 products have no such limit. The last layer's q, attention,
+o, gate, up, down and the lm_head run at m = 1 and are always F32.
+
 ## Summary
 
 | products | parts per value | error per GEMM output (rms, relative) | logits max, m, protocol prompt | logits max, m, 12 prompts | passes tier `f32` (5e-5)? |
@@ -12,7 +18,8 @@ with `TDPBF16PS`. Decode, attention scores, softmax, norms and the KV cache stay
 | 3 `{11,12,21}` | 2 | 74u, any k | 4.8e-5 (engine rule 4.5e-5) | 4.5e-5 to **5.5e-5** | protocol prompt yes, by 1.05x to 1.1x; 3 of 12 prompts **fail** (all GEMMs split) |
 | 4 `{11,12,21,22}` | 2 | 58u, any k | 3.5e-5 (3.2e-5) | 3.4e-5 to 4.9e-5 | yes, by 1.4x to 1.6x; thinnest prompt 1.03x |
 | 6 `{11,12,21,22,13,31}` | 3 | 4u to 7u | 3.9e-6 (4.1e-6) | 3.3e-6 to 4.5e-6 | yes, by 12x: same as plain F32 |
-| plain F32 (NumPy sgemm / `runtime-fast` round 3) | | 6u (one FMA chain: 10u to 16u) | 4.1e-6 / 6.8e-6 | 3.3e-6 to 4.2e-6 | yes, 12x / 7x |
+| 6 as shipped: down projection of m in F32 (real engine) | 3 | 4u; down 14u | 5.9e-6 | up to 6.1e-6 | yes, by 8x |
+| plain F32 (NumPy sgemm / `runtime-fast` round 4) | | 6u (one FMA chain: 10u to 16u) | 4.1e-6 / 7.2e-6 | 3.3e-6 to 4.2e-6 / up to 7.9e-6 | yes, 12x / 7x |
 | llama.cpp F32 KV, no FA (NUM) | | | 2.4e-6 | | yes, 21x |
 | llama.cpp F16 KV (NUM) | | | 6.4e-4 | | no, 13x over |
 
@@ -67,7 +74,8 @@ chains of 16 from zero, which are added together and then to the destination, so
 - statistical (NUM section 2, 0.42u per rounding, `S_j ≈ σ_p √j`):
   `0.42u · √(P·k/64 + 9.4)`, against `0.42u · √(k/2)` for one FMA chain.
 
-Cutting k into slices (as `runtime-fast` does at 1024) only lowers these numbers.
+The AMX kernel cuts k into slices of at most 1024 but reloads the output tile at the start of each, so
+slicing changes nothing in these numbers. A residual is added once, to the complete product.
 
 ### 1.4 Total per output
 
@@ -90,22 +98,19 @@ see, is 4x to 13x larger for 3 and 4 products.
 
 ## 2. Propagation to the logits
 
-NUM section 3 with the per-GEMM errors `t(k)` above: FFN branch `0.6·√(t(2816)² + 2 t(1024)²)`,
-attention branch `0.3·√(4 t(1024)²)`, residual adds 0.9u, `√L / rms(x_L)` over layers, lm_head
-`t(1024)` in quadrature, `√(2 ln V)` for the maximum. (For s: k = 704 and 256.)
+NUM section 3 (injection per layer, amplification by the later layers, lm_head in quadrature, `√(2 ln V)`
+for the maximum) with the per-GEMM errors `t(k)` above in every GEMM:
 
-| | per layer (abs.), m | predicted rms / max, m | emulated rms / max, m | predicted rms / max, s | emulated rms / max, s |
-|---|---|---|---|---|---|
-| F32, FMA chain | 13.7u | 1.2e-6 / 5.4e-6 | (sgemm) 9.4e-7 / 4.1e-6 | 6.0e-7 / 2.4e-6 | 7.0e-7 / 2.6e-6 |
-| 3 products | 89u | 8.3e-6 / 3.7e-5 | 1.22e-5 / 4.8e-5 | 8.1e-6 / 3.3e-5 | 9.6e-6 / 3.5e-5 |
-| 4 products | 70u | 6.5e-6 / 2.9e-5 | 9.1e-6 / 3.5e-5 | 6.4e-6 / 2.6e-5 | 8.1e-6 / 3.3e-5 |
-| 6 products | 6.2u | 5.5e-7 / 2.4e-6 | 8.6e-7 / 3.9e-6 | 3.0e-7 / 1.2e-6 | 3.8e-7 / 1.3e-6 |
+| | predicted rms / max, m | emulated rms / max, m | predicted rms / max, s | emulated rms / max, s |
+|---|---|---|---|---|
+| F32, sgemm | 1.1e-6 / 5.0e-6 | 9.4e-7 / 4.1e-6 | 7.6e-7 / 3.1e-6 | 7.0e-7 / 2.6e-6 |
+| F32, FMA chain | 2.1e-6 / 9.4e-6 | | 8.4e-7 / 3.4e-6 | |
+| 3 products | 1.4e-5 / 6.1e-5 | 1.22e-5 / 4.8e-5 | 1.1e-5 / 4.3e-5 | 9.6e-6 / 3.5e-5 |
+| 4 products | 1.1e-5 / 4.8e-5 | 9.1e-6 / 3.5e-5 | 8.3e-6 / 3.4e-5 | 8.1e-6 / 3.3e-5 |
+| 6 products, all k | 1.0e-6 / 4.4e-6 | 8.6e-7 / 3.9e-6 | 4.8e-7 / 1.9e-6 | 3.8e-7 / 1.3e-6 |
 
-The emulation is 1.2x to 1.3x (s) and 1.4x to 1.55x (m) above the prediction in rms, for all split
-variants alike. The model of NUM assumes no amplification of a perturbation by later layers and
-independent errors; the common factor says there is mild amplification that grows with L. It
-was hidden in NUM because the prediction there uses the FMA-chain error (9.5u, 15.8u) while the
-emulation's sgemm is at about 6u. Use a factor 1.5 on m-sized models.
+The prediction is 1.0x to 1.3x the emulated rms in every row. An earlier version of this table was 1.2x to 1.55x too
+low, for all variants alike: it assumed that later layers do not amplify a perturbation. NUM section 3 now has the gains.
 
 Worst case (all bounds attained and added linearly, no amplification): 1.0e-2 (3 products),
 7e-3 (4), 5e-3 (6), 2.3e-2 (F32 FMA chain) on m. Valid only as an ordering; useless as a tolerance.
@@ -119,11 +124,13 @@ is to be rescaled with the F32 error, NUM section 4; the ratio of about 12 betwe
 `TDPBF16PS` was emulated in NumPy (appendix) and checked bit for bit against the instruction
 on this host: random GEMMs at k = 256, 1024, 2816, and the complete prefill logits (s: 3, 4, 6
 products; m: 3 products) are identical. The sweeps below then used the instruction itself.
-Order inside each 32-k step: small products first. Decoder: the `Decoder` class of
+Order inside each 32-k step: small products first. The engine's kernels have another order for 4 and 6 products
+(appendix), which changes last bits only. Decoder: the `Decoder` class of
 `accuracy.py`, F64 RoPE table; the oracle is the same class in FP64.
 
 "All" = every weight GEMM of the prefill, lm_head included. "Engine rule" = the last layer's o, gate,
-up, down and the lm_head in plain F32, as in `runtime-fast`, where they run at m = 1. "Decode max" =
+up, down and the lm_head in plain F32, as in `runtime-fast`, where they run at m = 1 (as does the last q, split here:
+negligible). The engine's F32 fallback for k > 1024 with 6 products is *not* part of these rows; see "Real engine". "Decode max" =
 largest value over 128 teacher-forced steps of the oracle's tokens (positions 128 to 255), decoded in
 plain F32 on the KV cache left by the split prefill. The margin is 5e-5 / max.
 
@@ -159,18 +166,22 @@ A pass of the 3-product variant on the protocol prompt is therefore partly luck 
 (engine rule) gives 3.3e-5 at the prompt, 3.8e-5 at worst over the 12 prompts; 6 products for
 the whole FFN gives 1.9e-5 and 2.4e-5. Neither is F32-level.
 
-**Real engine.** The prototype `runtime-fast` binary (branch r4/amx, commit 1c7a8c8,
-`RGR_FAST_AMX=1`, 4 threads) dumped its logits against the same oracle:
+**Real engine.** `runtime-fast` at commit ab2ae5c, 4 threads, against the same oracle: prompt logits, worst of 128
+teacher-forced decode steps (28-bit decode weights), and the worst prompt logits over the prompts of the previous table:
 
-| products | s | m | 32 greedy tokens |
+| products | s prompt / decode / 64 prompts | m prompt / decode / 12 prompts | 32 greedy tokens |
 |---|---|---|---|
-| off (F32 AVX-512) | 2.9e-6 | 6.8e-6 | match |
-| 3 | 3.0e-5 | 4.8e-5 | match |
-| 4 | 2.5e-5 | 3.5e-5 | match |
-| 6 | 1.3e-6 | 3.7e-6 | match |
+| off (F32 AVX-512) | 3.1e-6 / 2.3e-6 / 3.6e-6 | 7.2e-6 / 5.6e-6 / 7.9e-6 | match |
+| 6 | 1.4e-6 / 2.0e-6 / 2.0e-6 | 5.9e-6 / 5.5e-6 / 6.1e-6 | match |
+| 3 | 3.0e-5 / 1.4e-5 / 4.2e-5 | 4.9e-5 / 2.4e-5 / **5.01e-5** (1 of 12 fails) | match |
 
-The emulation predicts the engine, and with 6 products the engine is *closer* to the oracle than its own
-F32 path.
+The emulation predicts the engine. With 6 products the engine is *closer* to the oracle than its own F32 path on both models. On
+m the margin over F32 is small (1.2x) because the F32 down projection, one long FMA chain at 13.9u, now
+dominates; the prototype that split it too (branch r4/amx, commit 1c7a8c8) had 3.7e-6. It had 3.5e-5 with 4 products (m), 2.5e-5 (s).
+
+**Speed** (m, prefill, paired and interleaved against the default F32 path, round 4 VM, noisy host, commit 8d70185;
+two sessions of 16 pairs, the second cut short from 24 by an interruption): 6 products
+0.98x [0.89 1.04] and 1.01x [0.93 1.16], **no measurable gain**; 3 products 1.49x [1.33 1.64] and 1.57x [1.36 1.65].
 
 ## 4. Failure modes and guard
 
@@ -216,7 +227,7 @@ Per row of a and per weight tensor: take the integer max of the absolute bits wh
 packing (one `vpandd` + `vpmaxud` per vector). Use the split path only if every nonzero row maximum
 is within `[2^-40, 2^40]`; otherwise fall back to F32 before writing anything. Then no part or
 sum overflows for any practical k, and what DAZ/FTZ drops is, per term, below `2^-46` of the product of the two
-row maxima. The r4/amx prototype does this; it is sufficient for range. It does not detect
+row maxima. `amx.rs` does this, per row of a and per output column of the weight; it is sufficient for range. It does not detect
 cancellation. RMSNorm outputs satisfy it by construction (`|a| ≤ √h·|w_norm|`), so in
 practice it is a check on weights and on the o and down inputs.
 
@@ -235,7 +246,8 @@ so the practical form is a sticky flag that aborts the (uncommitted) prefill cal
 it in F32. χ is a row average: a single cancelling output in a normal row is not seen (nor does it
 matter much: its absolute error is that of its neighbours).
 
-6 products does not need this guard.
+6 products does not need this guard. **It is not implemented**: `amx.rs` has the range guard only, so 3 and 4 products
+run unprotected against cancellation. They are explicit choices for that reason.
 
 ## 5. May it be called "F32 compute"?
 
@@ -261,31 +273,35 @@ single-precision `gemm`, and names it separately from it
 ([oneAPI GPU optimization guide](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/boost-matrix-multiplication-performance-with-intel.html)).
 
 **On the plan** (default and headline pure F32, this mode reported separately): I agree, with
-three amendments.
+three amendments. (State after the merge in brackets.)
 
 1. Do not treat "this mode" as one mode. Report 3 (or 4) and 6 products as different rows: the first is a
    reduced-precision mode, the second is an F32-accurate one. A reader who sees a single "AMX split" number
-   will attach the accuracy of the best variant to the speed of the fastest.
+   will attach the accuracy of the best variant to the speed of the fastest. [`run_all.py` has one row, `runtime-fast amx`: 6 products.]
 2. Make 6 products the default of the opt-in switch if it is measurably faster than F32, and
    3/4 an explicit further choice. It is the only variant that needs no accuracy caveat and no
    cancellation guard. If the protocol is ever to admit it to the headline, amend `PROTOCOL.md` first
    (define F32 compute by an error bound, for all engines) and measure afterwards, not the reverse.
+   [6 is the default of the switch, but the condition "measurably faster" is not met on m, section 3: today it buys accuracy, not speed.]
 3. Label the output. The JSON must record the GEMM mode, for example
    `"prefill_gemm": "amx-bf16x2-3p"`; `"dtype": "f32"` with `"ops": "avx512"`, which the prototype
    prints with AMX active (commit 1c7a8c8), is wrong for these runs. Gate 3 and 4 products at a tier of
    their own; `2e-4` leaves about 4x above the measured 4.8e-5 to 5.5e-5 and stays 2x below the smallest 16-bit
-   storage error (4.5e-4). Keep 6 products at tier `f32`.
+   storage error (4.5e-4). Keep 6 products at tier `f32`. [Done: `bench` prints
+   `"prefill_gemm": "amx split-bf16, 6 products (not f32 arithmetic)"`. `accuracy.py` has no tier for 3 and 4 products;
+   gated at `f32` they pass on the protocol prompt by 1.02x (3).]
 
 ## 6. Limits of this analysis
 
 Two synthetic models with Gaussian weights, one sequence length, 12 and 64 prompts. A trained model
 can have χ far from 1 in either direction and larger activation outliers; section 4 says what happens then,
-but no trained model was measured. Speed was not studied here.
+but no trained model was measured.
 
 ## Appendix: the emulation
 
-Bit-identical to `VCVTNEPS2BF16` + `TDPBF16PS` as long as nothing underflows (k a multiple of 32,
-order of products as listed, one slice of k):
+Bit-identical to `VCVTNEPS2BF16` + `TDPBF16PS` as long as nothing underflows (k a multiple of 32), and, with the order
+of products below, to `amx.rs` (checked at commit ab2ae5c: 128 x k by k x 64, k = 1024 for 3, 4 and 6 products, k = 2816 for 3 and 4).
+The sweeps of section 3 used `4: [(1,1), (1,0), (0,0), (0,1)]` and `6: [(2,0), (0,2), (1,1), (1,0), (0,0), (0,1)]`.
 
 ```python
 import numpy as np
@@ -297,8 +313,8 @@ def split(x, parts):
     out, r = [], np.ascontiguousarray(x, f32)
     for _ in range(parts): out.append(bf16(r)); r = r - out[-1]
     return out                                 # sum(split(x, 3)) == x exactly
-PRODUCTS = {3: [(1, 0), (0, 0), (0, 1)], 4: [(1, 1), (1, 0), (0, 0), (0, 1)],
-            6: [(2, 0), (0, 2), (1, 1), (1, 0), (0, 0), (0, 1)]}
+PRODUCTS = {3: [(1, 0), (0, 0), (0, 1)], 4: [(1, 0), (0, 0), (0, 1), (1, 1)],  # (part of a, part of b)
+            6: [(2, 0), (1, 0), (1, 1), (0, 1), (0, 0), (0, 2)]}
 def matmul_t(x, w, n):                         # x (m, k), w (outputs, k): x @ w.T
     a, b = split(x, 3), [p.T for p in split(w, 3)]
     c = np.zeros((x.shape[0], w.shape[0]), f32)

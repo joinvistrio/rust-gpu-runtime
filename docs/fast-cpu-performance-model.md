@@ -6,6 +6,9 @@ under `benchmarks/compare/PROTOCOL.md` (prefill 128 tokens, then 128 greedy deco
 steps, 4 threads). The document gives machine measurements, exact work counts,
 roofline bounds, and ranked recommendations for `crates/runtime-fast`.
 
+Sections 1 to 6 describe the VM of rounds 1 to 3. **Round 4 ran on a different VM with
+other limits: section 7; do not compare absolute numbers across the two.**
+
 Scratch code and raw logs: `/home/claude/perfmodel/` (`bw.c`, `fma.c`, `gemm.c`,
 `barrier.c`, `lat.c`, `model.py`, `sweep.log`). `python3 model.py` regenerates
 every count in sections 2 and 3.
@@ -166,7 +169,8 @@ roughly 0.5 to 1 us of latency plus ramp-up per region, about 0.3% at 30 regions
 - **Last-layer pruning:** in layer 6, compute K and V for all 128 tokens (decode needs
   the cache), but Q, attention, o_proj, the residual, ffn_norm and the FFN only for
   token 127. This saves 2.76 GFLOP. llama.cpp does this (`inp_out_ids` in the last
-  layer); candle's llama path does not. Results are bit-identical for the last token.
+  layer); candle's llama path does not. Results are equal for the last token up to
+  F32 summation order (its q, o and FFN products run as GEMVs).
 - Causal attention should skip the masked half (34 M instead of 67 M FLOP per layer;
   under 1% either way).
 
@@ -277,3 +281,68 @@ roughly 0.5 to 1 us of latency plus ramp-up per region, about 0.3% at 30 regions
 |---|---|---|---|---|
 | Prefill 128 | compute (64 FLOP/B vs 17 balance) | 4357 tok/s | 3300 to 3600 tok/s | GEMM efficiency (4.1), pruning (4.2), tail bandwidth |
 | Decode x128 | DRAM bandwidth (0.51 FLOP/B) | 103 to 110 tok/s | 90 to 95 tok/s | fraction of 45 GB/s sustained (4.3), barriers and preemption (4.4) |
+
+## 7. Round 4 (a different VM)
+
+Rounds 1 to 3 used another virtual machine. This one is also a 4 vCPU Sapphire Rapids guest (AMX, 2 MiB L2 per
+core), but with **more DRAM bandwidth and less all-core FMA throughput**, so ratios to sections 1 to 6 mean nothing;
+only paired runs on one host do. Probes: `/home/claude/r4/bw.c`, `fma.c`; codec: `/home/claude/r4/codec/NOTES.md`.
+The host is noisy; "best" is the maximum over 12 repetitions.
+
+### 7.1 Limits
+
+| Quantity | Round 4 VM | Rounds 1 to 3 VM (best) |
+|---|---|---|
+| FMA F32, 1 core / 4 cores | about 160 / **620 GFLOP/s** (573 to 638) | 224 / 764 |
+| DRAM read, 1 core | 15.8 GB/s median, 16.8 best | 13.9 to 15.0 |
+| DRAM read, 2 cores | 28 median, 31 best | 25.3 |
+| DRAM read, 4 cores | **53 to 59 median, 60 to 65 best** | 44.8 to 48.4 |
+| Machine balance | about 10 FLOP per DRAM byte | 17 |
+
+Bandwidth scales with the cores (4 x 16 = 64): the limit is what one core keeps in flight (lines / latency), not the
+memory controller. More streams or a prefetch into L2 far ahead raise the 4-core median from 46 to 58 GB/s,
+`prefetchnta` halves it. That is why the GEMV kernels now prefetch at two distances.
+
+### 7.2 Decode bound with 28-bit weights
+
+The entropy of m's F32 weights is **26.46 bits/weight** (sign 1.00, exponent 2.55, mantissa 22.91), so no lossless
+code of independent weights goes below 352.9 MB. The shipped format takes 28.01 bits, exceptions included.
+
+| | Weights + KV per token | Bound at 60 / 65 GB/s | Gain over F32 |
+|---|---|---|---|
+| F32 | 426.8 + 11.0 = 437.8 MB | 137 / 148 tok/s | 1 |
+| **28-bit** | 373.6 + 11.0 = 384.6 MB | **156 / 169 tok/s** | 1.138x |
+| Entropy limit | 352.9 + 11.0 = 363.9 MB | 165 / 179 tok/s | 1.203x |
+
+Measured (16 interleaved pairs, commit 8d70185, `RGR_FAST_PACKED=0` as the control): 150.5 tok/s median, 163.4 best, against 134.4 and
+144.9 with F32 weights; paired ratio **1.118 [1.078 1.156]**, ahead in 14 of 16. That is 58 GB/s (median) and 63 GB/s (best) of
+streamed bytes in both formats: decode runs at the memory limit, and the format returns nearly all of its byte saving. Cost:
+374 MB more memory, since prefill keeps the F32 panels.
+
+### 7.3 Where a prefill spends its time
+
+`bench --breakdown`, m, 128 tokens, 20 calls each in 4 runs (53 to 60 ms per call: slow windows; the shares are stable):
+
+| Phase | Share | Note |
+|---|---|---|
+| GEMMs (M = 128, 20.27 GFLOP) | **92 %** | 370 to 415 GFLOP/s in these windows; about 500 in the best process medians (2880 to 2950 tok/s) |
+| Tail: last layer's q, attention, o, FFN for one token, lm_head | 3.7 to 4.3 % | 2.0 to 2.6 ms for 96 MB of 28-bit weights: 38 to 48 GB/s |
+| Attention, RoPE, K/V store | 2.9 to 3.5 % | 1.7 to 1.9 ms |
+| Norms | 0.8 % | |
+
+Bound: 20.27 GFLOP at 620 GFLOP/s = 32.7 ms, plus the tail at 60 GB/s = 1.6 ms, gives **3730 tok/s**; with attention and norms as
+measured, about 3500. The GEMMs run at 60 to 80 % of the FMA probe.
+
+### 7.4 What is left
+
+- **Decode, format: at most 1.057x** (28.01 to 26.46 bits), and that needs an entropy coder at DRAM speed. The best
+  practical candidate, 27 bits with 16-bit escapes, is worth 1.022x in bytes for 5x the decoding work per weight: not worth it.
+- **Decode, bandwidth:** 58 of 60 to 65 GB/s, so 1.03x to 1.12x at best, mostly noise of the host. Attention is 5 % of a
+  token, everything else is weight streaming. F32 decode of m is essentially finished on this machine.
+- **Prefill, GEMM:** the only large item. Reaching the FMA roof would give 1.2x to 1.5x; the kernel alone is at about 95 % of
+  peak on one core from cache, so the loss is in the weight stream, shared activations and frequency under load, not in the instruction mix.
+- **Prefill, tail:** fetching its weights ahead during the last GEMMs (section 4.5) could save up to about 1.5 ms (3 %). Untried.
+- **AMX split precision** (`fast-cpu-split-precision.md`): 6 products (F32 accuracy) gives no measurable gain on m,
+  1.01x [0.93 1.16] and 0.98x [0.89 1.04]. 3 products gives 1.5x but is not F32 and is at the edge of the accuracy gate.
+- **Checkpoints that are really 16-bit** (BF16/F16 stored as F32) could be streamed losslessly at 16 bits: bound 1.95x in decode. Not
+  applicable to m, whose mantissas are full.
