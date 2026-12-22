@@ -34,9 +34,13 @@
 //! replaced by the placeholder `ph = 2^(base - 127)` (`0` if `base = 0`).
 //! Then, for the panel's exceptions in storage order (row, then column), the
 //! column gets `y = fma(x, w, fma(-x, ph, y))`; the residual add (`acc`)
-//! comes last. Panels without exceptions therefore give results
-//! bit-identical to the F32 kernel, others differ by the rounding of the
-//! reordered terms only. Results do not depend on how panels are grouped.
+//! comes last. If after that `|x ph| > |y|` for one of the column's
+//! exceptions, or `y` is not finite, the placeholder's term may have absorbed
+//! the others (a huge activation on a tiny or zero weight), and the column is
+//! recomputed exactly as the F32 kernel does. Panels without exceptions
+//! therefore give results bit-identical to the F32 kernel, others differ by
+//! the rounding of the reordered terms only. Results do not depend on how
+//! panels are grouped.
 //!
 //! # Streaming
 //! Up to [`STREAMS`] panels are computed together, 8 rows at a time in turn
@@ -155,6 +159,25 @@ fn nibble_of(v7: u32, line: usize) -> u32 {
     }
 }
 
+/// Weight `i` (row `i / NR`, column `i % NR`) of a group of 4 rows of a panel
+/// with exponent base `base`; the placeholder for an excepted weight.
+fn decode(group: &[f32], i: usize, base: u32) -> f32 {
+    let (vec, lane) = (i / 16, i % 16);
+    let code = if vec < 7 {
+        group[vec * 16 + lane].to_bits() & 0x87ff_ffff
+    } else {
+        (0..7).fold(0, |v, line| {
+            let nibble = (group[line * 16 + lane].to_bits() >> 27) & 15;
+            v | if line < 6 {
+                nibble << (23 - 4 * line)
+            } else {
+                nibble.rotate_right(1)
+            }
+        })
+    };
+    f32::from_bits(code + (base << 23))
+}
+
 impl Packed28 {
     /// Whether this CPU (and `RGR_FAST_ISA`) can run the kernel.
     pub fn is_supported() -> bool {
@@ -255,22 +278,8 @@ impl Packed28 {
             let ncols = NR.min(n - jp * NR);
             for (g, group) in panel.chunks_exact(GROUP / 4).enumerate() {
                 for i in 0..4 * NR {
-                    let (vec, lane) = (i / 16, i % 16);
-                    let code = if vec < 7 {
-                        group[vec * 16 + lane].to_bits() & 0x87ff_ffff
-                    } else {
-                        (0..7).fold(0, |v, line| {
-                            let nibble = (group[line * 16 + lane].to_bits() >> 27) & 15;
-                            v | if line < 6 {
-                                nibble << (23 - 4 * line)
-                            } else {
-                                nibble.rotate_right(1)
-                            }
-                        })
-                    };
                     if i % NR < ncols {
-                        w[(jp * NR + i % NR) * k + 4 * g + i / NR] =
-                            f32::from_bits(code + (info.base << 23));
+                        w[(jp * NR + i % NR) * k + 4 * g + i / NR] = decode(group, i, info.base);
                     }
                 }
             }
@@ -515,13 +524,58 @@ impl Packed28 {
                     _mm512_storeu_ps(y.as_mut_ptr().add(16 * half), v);
                 }
                 let ph = f32::from_bits(info[s].base << 23);
-                for e in self.panel_exceptions(info[s]) {
+                let exceptions = self.panel_exceptions(info[s]);
+                for e in exceptions {
                     let x = *a.add(e.row as usize);
                     let y = &mut y[e.col as usize];
                     *y = x.mul_add(e.value, (-x).mul_add(ph, *y));
                 }
+                let mut redone = 0u32;
+                for e in exceptions {
+                    // (Overflows of the placeholder's term included.)
+                    let ghost = (*a.add(e.row as usize) * ph).abs();
+                    let y = &mut y[e.col as usize];
+                    if (ghost > y.abs() || !y.is_finite()) && redone & (1 << e.col) == 0 {
+                        redone |= 1 << e.col;
+                        *y = self.column(a, ids[s], e.col as usize);
+                    }
+                }
             }
         }
+    }
+
+    /// Column `col` of panel `jp` times `a`, exactly as the F32 GEMV kernel
+    /// computes it.
+    ///
+    /// # Safety
+    /// AVX-512F available; `a` readable for `k` floats.
+    #[cfg(target_arch = "x86_64")]
+    #[cold]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn column(&self, a: *const f32, jp: usize, col: usize) -> f32 {
+        // SAFETY: caller contract.
+        let a = unsafe { std::slice::from_raw_parts(a, self.k) };
+        let words = self.stride() / 4;
+        let panel = &self.data.as_slice()[jp * words..(jp + 1) * words];
+        let info = self.panels[jp];
+        // In row order.
+        let mut exceptions = self
+            .panel_exceptions(info)
+            .iter()
+            .filter(|e| e.col as usize == col)
+            .peekable();
+        let mut acc = [0.0f32; 4];
+        for (p, &x) in a.iter().enumerate() {
+            let w = match exceptions.next_if(|e| e.row as usize == p) {
+                Some(e) => e.value,
+                None => {
+                    let group = &panel[p / 4 * (GROUP / 4)..][..GROUP / 4];
+                    decode(group, p % 4 * NR + col, info.base)
+                }
+            };
+            acc[p % 4] = x.mul_add(w, acc[p % 4]);
+        }
+        (acc[0] + acc[1]) + (acc[2] + acc[3])
     }
 }
 

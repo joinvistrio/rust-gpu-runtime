@@ -743,7 +743,7 @@ impl FastDecoder {
         let linear: usize = d
             .layers
             .iter()
-            .flat_map(|l| [&l.qkv, &l.o, &l.gate_up, &l.down])
+            .flat_map(|l| l.q.iter().chain([&l.qkv, &l.o, &l.gate_up, &l.down]))
             .chain([&d.lm_head])
             .map(|w| w.n() * w.k() * 4)
             .sum();

@@ -2,7 +2,7 @@
 //! The 28-bit weight format: losslessness, products and decode logits
 //! against the F32 path.
 use runtime_fast::{gemm::matmul_t, packed::Packed28, FastDecoder, PackedWeight, Pool};
-use runtime_model::{ModelConfig, Weights};
+use runtime_model::{ModelConfig, WeightTensor, Weights};
 use std::path::{Path, PathBuf};
 
 /// xorshift64*.
@@ -177,6 +177,96 @@ fn products_match_f32() {
                 assert!(err <= tol, "n {n} k {k} col {j}: {err:e} > {tol:e}");
             }
         }
+    }
+}
+
+/// Input features with all-zero weights (exceptions) and a huge activation:
+/// the placeholders' terms must not swamp the other terms' digits, nor
+/// overflow.
+#[test]
+fn huge_activation_on_excepted_weights() {
+    if !Packed28::is_supported() {
+        return;
+    }
+    let (n, k) = (96, 1024);
+    let mut r = Rng(4);
+    let sign = |r: &mut Rng| if r.next() & 1 == 0 { 1.0 } else { -1.0 };
+    for scale in [1.0f32, 1e20] {
+        let w = weight(n, k, |i| match i % k {
+            100 => 0.0,
+            _ => scale * (0.01 + r.unit()) * sign(&mut r),
+        });
+        let f32_weight = PackedWeight::new(&w, n, k);
+        let pool = Pool::new(2);
+        let p = Packed28::new(&f32_weight, &pool).unwrap();
+        assert_eq!(p.exceptions(), n);
+        let mut a: Vec<f32> = (0..k).map(|_| r.normal(1.0)).collect();
+        for big in [1e4, 1e7, 1e30] {
+            a[100] = big;
+            let (mut want, mut got) = (vec![0.0; n], vec![0.0; n]);
+            matmul_t(&a, 1, k, &f32_weight, &mut want, &pool);
+            p.matvec(&a, &mut got, false, &pool);
+            for j in 0..n {
+                let err = (got[j] - want[j]).abs();
+                assert!(
+                    err <= 1e-4 * scale,
+                    "{scale:e} {big:e} col {j}: {} vs {}",
+                    got[j],
+                    want[j]
+                );
+            }
+            if big == 1e30 {
+                assert_eq!(got, want);
+            }
+        }
+    }
+}
+
+/// A dead output (all-zero weights, all excepted) stays exactly 0.
+#[test]
+fn all_zero_output_is_zero() {
+    if !Packed28::is_supported() {
+        return;
+    }
+    let (n, k) = (640, 1024);
+    let mut r = Rng(5);
+    let w = weight(n, k, |i| if i / k == 333 { 0.0 } else { 1.0 + r.unit() });
+    let pool = Pool::new(1);
+    let p = Packed28::new(&PackedWeight::new(&w, n, k), &pool).unwrap();
+    assert_eq!(p.exceptions(), k);
+    let a: Vec<f32> = (0..k).map(|_| r.normal(1.0)).collect();
+    let mut out = vec![1.0; n];
+    p.matvec(&a, &mut out, false, &pool);
+    assert_eq!(out[333], 0.0);
+}
+
+/// The size from which the format is on by default (64 MiB) counts every
+/// linear weight, the last layer's separate q included.
+#[test]
+fn default_counts_all_linear_weights() {
+    if !Packed28::is_supported() || std::env::var_os("RGR_FAST_PACKED").is_some() {
+        return;
+    }
+    for (h, on) in [(2048, true), (1984, false)] {
+        let config = ModelConfig {
+            schema_version: 1,
+            architecture: "tiny_decoder".into(),
+            vocab_size: 4,
+            hidden_size: h,
+            intermediate_size: 32,
+            num_layers: 1,
+            num_heads: 16,
+            max_sequence_length: 4,
+            rms_norm_eps: 1e-5,
+            rope_theta: 10000.0,
+        };
+        let tensors = config.tensor_shapes().into_iter().map(|(name, shape)| {
+            let data = vec![0.01; shape.iter().product()];
+            (name, WeightTensor { shape, data })
+        });
+        let weights = Weights::from_tensors(tensors.collect(), &config).unwrap();
+        let d = FastDecoder::new(config, &weights, 2).unwrap();
+        assert_eq!(d.packed_stats().0 > 0, on, "hidden size {h}");
     }
 }
 
