@@ -46,7 +46,8 @@ F32, so both ratios are reported. The ratios are medians of per-round ratios, wi
 
 Each finished build and each measurement is kept in `/content/rgr`; tapping ▶ again in the same
 Colab machine continues from there. The result shown on the page is updated after every round,
-so a lost machine still leaves the last partial block to copy.
+so a lost machine still leaves the last partial block to copy. After a complete run the notebook
+releases the Colab machine, so it stops using compute units.
 
 ## Without a GPU
 

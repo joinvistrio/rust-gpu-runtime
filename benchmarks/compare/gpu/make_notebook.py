@@ -15,11 +15,12 @@ INTRO = """\
 3. Toque em **Copiar resultado** e cole na conversa com o Claude.
 
 A GPU T4 já vem escolhida. O notebook baixa código público (este repositório, ggml, llama.cpp e, se faltar, o Rust) \
-só para esta máquina temporária do Colab. Ele não pede senha nem token e não lê nada da sua conta.
+só para esta máquina temporária do Colab. Ele não pede senha nem token e não lê nada da sua conta. \
+Quando termina bem, ele desliga a máquina para não gastar suas unidades do Colab.
 """
 
 CELL = r'''#@title Medição { display-mode: "form" }
-import html, json, os, shutil, subprocess, sys
+import html, os, shutil, subprocess, sys, time
 from pathlib import Path
 from IPython.display import HTML, display
 
@@ -98,8 +99,11 @@ def medir():
               "o texto diz onde parou. Tocar no ▶ de novo continua do que já ficou pronto.")
         return
     try:
-        from google.colab import files
+        from google.colab import files, runtime
         files.download(str(WORK / "resultado.json"))
+        print("Desligando a máquina para não gastar suas unidades. O resultado continua aqui em cima.")
+        time.sleep(20)  # let the small download finish
+        runtime.unassign()
     except Exception:
         pass  # the block above already has what matters
 
