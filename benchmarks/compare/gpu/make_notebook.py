@@ -10,7 +10,7 @@ from pathlib import Path
 INTRO = """\
 # rust-gpu-runtime × llama.cpp na GPU
 
-1. Toque no **▶** da caixa abaixo. Se o Colab avisar que o notebook não é do Google, escolha **Executar assim mesmo**.
+1. Toque no botão redondo **▶** logo abaixo de **Medição** e entre com sua conta Google, se ele pedir. Se o Colab avisar que o notebook não é do Google, escolha **Executar assim mesmo**.
 2. Deixe esta página aberta até aparecer **Pronto**. Compilar é a parte demorada.
 3. Toque em **Copiar resultado** e cole na conversa com o Claude.
 
@@ -18,7 +18,7 @@ A GPU T4 já vem escolhida. O notebook baixa código público (este repositório
 só para esta máquina temporária do Colab. Ele não pede senha nem token e não lê nada da sua conta.
 """
 
-CELL = r'''#@title ▶ Toque aqui para medir { display-mode: "form" }
+CELL = r'''#@title Medição { display-mode: "form" }
 import html, json, os, shutil, subprocess, sys
 from pathlib import Path
 from IPython.display import HTML, display
