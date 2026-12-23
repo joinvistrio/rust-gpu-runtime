@@ -3,6 +3,8 @@
 // architecture with per-layer persistent GPU KV cache.
 // Compiled exclusively against ggml-cuda with GGML_CPU=OFF (no CPU fallback).
 
+#define _POSIX_C_SOURCE 199309L // clock_gettime under -std=c11
+
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -14,12 +16,32 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CUDA_EXEC_MAX_LAYERS 64
 #define CUDA_EXEC_FIXED_WEIGHTS 3
 #define CUDA_EXEC_WEIGHTS_PER_LAYER 9
 #define CUDA_EXEC_FIXED_NODES 4
 #define CUDA_EXEC_KV_NODES_PER_LAYER 34
+
+// Opt-in profiling (ggml_cuda_exec_profile_set). Off by default: one branch per phase.
+#define CUDA_EXEC_PROFILE_PHASES 6
+#define CUDA_EXEC_PROFILE_MAX_OPS 32
+
+enum cuda_exec_phase {
+    PHASE_BUILD_GRAPH = 0,   // graph metadata + per-node supports_op check
+    PHASE_ALLOC_GRAPH = 1,   // ggml_gallocr_alloc_graph
+    PHASE_UPLOAD_INPUTS = 2, // causal mask on the host + three uploads
+    PHASE_COMPUTE = 3,       // launch of every node + synchronize
+    PHASE_DOWNLOAD = 4,      // logits GPU -> host
+    PHASE_CHECK_COPY = 5,    // finite check + copy to the caller
+};
+
+struct cuda_exec_op_stat {
+    const char *label;
+    double ms;
+    int64_t calls;
+};
 
 enum ggml_cuda_exec_status {
     GGML_CUDA_EXEC_OK = 0,
@@ -101,6 +123,11 @@ struct cuda_exec_handle {
     float epsilon;
     float rope_theta;
     int32_t last_graph_nodes;
+
+    int32_t profile_level; // 0 off, 1 phases, 2 phases + every node alone (synchronized)
+    double phase_ms[CUDA_EXEC_PROFILE_PHASES];
+    struct cuda_exec_op_stat ops[CUDA_EXEC_PROFILE_MAX_OPS];
+    int32_t n_ops;
 };
 
 struct cuda_exec_kv_layer {
@@ -173,6 +200,118 @@ static struct ggml_tensor *mul_mat_f32(struct ggml_context *ctx,
         return NULL;
     }
     return out;
+}
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double) ts.tv_sec * 1e3 + (double) ts.tv_nsec * 1e-6;
+}
+
+// Adds the time since *last to `phase` and moves *last forward.
+static void phase_end(struct cuda_exec_handle *h, enum cuda_exec_phase phase, double *last) {
+    if (h->profile_level > 0) {
+        const double t = now_ms();
+        h->phase_ms[phase] += t - *last;
+        *last = t;
+    }
+}
+
+static const char *node_label(const struct cuda_exec_handle *h, const struct ggml_tensor *node) {
+    if (node->op == GGML_OP_MUL_MAT) {
+        const struct ggml_tensor *w = node->src[0];
+        if (w == h->lm_head_w) {
+            return "MUL_MAT lm_head";
+        }
+        for (int32_t l = 0; l < h->num_layers; ++l) {
+            const struct cuda_exec_layer_weight_tensors *lw = &h->layers[l];
+            if (w == lw->q_w || w == lw->k_w || w == lw->v_w) {
+                return "MUL_MAT qkv";
+            }
+            if (w == lw->o_w) {
+                return "MUL_MAT attn_out";
+            }
+            if (w == lw->gate_w || w == lw->up_w || w == lw->down_w) {
+                return "MUL_MAT ffn";
+            }
+        }
+        return "MUL_MAT attention";
+    }
+    return ggml_op_name(node->op);
+}
+
+static void add_op(struct cuda_exec_handle *h, const char *label, double ms) {
+    for (int32_t i = 0; i < h->n_ops; ++i) {
+        if (strcmp(h->ops[i].label, label) == 0) {
+            h->ops[i].ms += ms;
+            h->ops[i].calls += 1;
+            return;
+        }
+    }
+    if (h->n_ops < CUDA_EXEC_PROFILE_MAX_OPS) {
+        h->ops[h->n_ops++] = (struct cuda_exec_op_stat){label, ms, 1};
+    }
+}
+
+// Runs one node at a time with a synchronize after each. The sum is larger than a normal
+// pass (one launch + sync per node, no fusion): use it for shares, never as a speed.
+static enum ggml_status compute_by_node(struct cuda_exec_handle *h, struct ggml_cgraph *graph) {
+    const size_t bytes = ggml_graph_overhead_custom(1, false);
+    struct ggml_context *ctx = ggml_init((struct ggml_init_params){bytes, NULL, true});
+    struct ggml_cgraph *one = ctx ? ggml_new_graph_custom(ctx, 1, false) : NULL;
+    if (!one) {
+        if (ctx) {
+            ggml_free(ctx);
+        }
+        return GGML_STATUS_ALLOC_FAILED;
+    }
+    enum ggml_status status = GGML_STATUS_SUCCESS;
+    ggml_backend_synchronize(h->backend);
+    for (int i = 0; i < ggml_graph_n_nodes(graph) && status == GGML_STATUS_SUCCESS; ++i) {
+        struct ggml_tensor *node = ggml_graph_node(graph, i);
+        if (node->op == GGML_OP_NONE || node->op == GGML_OP_VIEW || node->op == GGML_OP_RESHAPE ||
+            node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE) {
+            continue; // metadata only
+        }
+        ggml_graph_clear(one);
+        ggml_graph_add_node(one, node);
+        const double t0 = now_ms();
+        status = ggml_backend_graph_compute(h->backend, one);
+        ggml_backend_synchronize(h->backend);
+        add_op(h, node_label(h, node), now_ms() - t0);
+    }
+    ggml_free(ctx);
+    return status;
+}
+
+// Sets the level (0, 1 or 2) and clears what was accumulated.
+int32_t ggml_cuda_exec_profile_set(void *exec_ptr, int32_t level) {
+    struct cuda_exec_handle *h = exec_ptr;
+    if (!h || level < 0 || level > 2) {
+        return GGML_CUDA_EXEC_ERR_INVALID_ARGUMENT;
+    }
+    h->profile_level = level;
+    memset(h->phase_ms, 0, sizeof(h->phase_ms));
+    memset(h->ops, 0, sizeof(h->ops));
+    h->n_ops = 0;
+    return GGML_CUDA_EXEC_OK;
+}
+
+// Accumulated milliseconds of a phase, or a negative value past the last phase.
+double ggml_cuda_exec_profile_phase(const void *exec_ptr, int32_t phase) {
+    const struct cuda_exec_handle *h = exec_ptr;
+    return h && phase >= 0 && phase < CUDA_EXEC_PROFILE_PHASES ? h->phase_ms[phase] : -1.0;
+}
+
+// Label (static string), milliseconds and calls of the op at `index`; NULL past the last one.
+const char *ggml_cuda_exec_profile_op(const void *exec_ptr, int32_t index, double *ms, int64_t *calls) {
+    const struct cuda_exec_handle *h = exec_ptr;
+    if (!h || !ms || !calls || index < 0 || index >= h->n_ops) {
+        return NULL;
+    }
+    *ms = h->ops[index].ms;
+    *calls = h->ops[index].calls;
+    return h->ops[index].label;
 }
 
 int32_t ggml_cuda_exec_device_count(void) {
@@ -519,6 +658,8 @@ int32_t ggml_cuda_exec_eval(void *exec_ptr,
         }
     }
 
+    double last = h->profile_level > 0 ? now_ms() : 0.0;
+
     // Build per-step compute graph metadata (weights and KV tensors live in persistent buffers).
     const size_t step_tensors = 16 + (size_t) h->num_layers * 40;
     const size_t graph_cap = 16 + (size_t) h->num_layers * 48;
@@ -666,10 +807,13 @@ int32_t ggml_cuda_exec_eval(void *exec_ptr,
         }
     }
 
+    phase_end(h, PHASE_BUILD_GRAPH, &last);
+
     if (!ggml_gallocr_alloc_graph(h->galloc, graph)) {
         ggml_free(ctx);
         return GGML_CUDA_EXEC_ERR_ALLOCATION_FAILED;
     }
+    phase_end(h, PHASE_ALLOC_GRAPH, &last);
 
     size_t mask_bytes = 0;
     if (!valid_f32_bytes_2d((size_t) total_len, (size_t) count, &mask_bytes)) {
@@ -697,16 +841,21 @@ int32_t ggml_cuda_exec_eval(void *exec_ptr,
     ggml_backend_tensor_set(t_pos, positions, 0, (size_t) count * sizeof(int32_t));
     ggml_backend_tensor_set(t_mask, mask_host, 0, mask_bytes);
     free(mask_host);
+    phase_end(h, PHASE_UPLOAD_INPUTS, &last);
 
-    const enum ggml_status status = ggml_backend_graph_compute(h->backend, graph);
+    const enum ggml_status status = h->profile_level == 2
+        ? compute_by_node(h, graph)
+        : ggml_backend_graph_compute(h->backend, graph);
     if (status != GGML_STATUS_SUCCESS) {
         free(logits_host);
         ggml_free(ctx);
         return GGML_CUDA_EXEC_ERR_COMPUTE_FAILED;
     }
     ggml_backend_synchronize(h->backend);
+    phase_end(h, PHASE_COMPUTE, &last);
 
     ggml_backend_tensor_get(logits, logits_host, 0, logits_bytes);
+    phase_end(h, PHASE_DOWNLOAD, &last);
     ggml_free(ctx);
 
     if (!all_finite(logits_host, expected_logits_elems)) {
@@ -716,6 +865,7 @@ int32_t ggml_cuda_exec_eval(void *exec_ptr,
 
     memcpy(out_logits, logits_host, logits_bytes);
     free(logits_host);
+    phase_end(h, PHASE_CHECK_COPY, &last);
 
     kv->past_len = total_len;
     kv->last_pos = positions[count - 1];

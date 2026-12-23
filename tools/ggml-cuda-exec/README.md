@@ -36,3 +36,10 @@ export GGML_CUDA_EXEC_DIR=/tmp/ggml-cuda-exec
 export LD_LIBRARY_PATH="$GGML_CUDA_EXEC_DIR:$GGML_CUDA_EXEC_DIR/build/src:$GGML_CUDA_EXEC_DIR/build/src/ggml-cuda${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cargo test --locked -p backend-nvidia --features ggml-cuda-exec --test cuda_decoder_gpu -- --ignored --nocapture
 ```
+
+## Profile
+
+`CudaDecoderExecutor::start_profile` turns on timers inside the bridge: wall time per phase
+(`Phases`), or also every graph node run alone and synchronized (`Ops`, for shares, not
+speed). They are off by default. `crates/backend-nvidia/examples/gpu_bench.rs --profile`
+prints both; see `benchmarks/compare/gpu/README.md`.

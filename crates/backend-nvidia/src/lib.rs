@@ -15,7 +15,7 @@ mod embedding_norm;
 mod structural;
 pub use cuda_decoder::{
     validate_step_inputs, CudaDecoderConfig, CudaDecoderError, CudaDecoderExecutor,
-    CudaDecoderKvCache, CudaDecoderLayerWeights, CudaDecoderWeights,
+    CudaDecoderKvCache, CudaDecoderLayerWeights, CudaDecoderWeights, CudaProfile, CudaProfileLevel,
 };
 pub use decoder_graph::{
     DecoderGraphError, DecoderGraphPayload, DecoderGraphRequest, DecoderGraphShape,
