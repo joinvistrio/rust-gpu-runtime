@@ -306,6 +306,14 @@ mod ffi {
             out_logits: *mut f32,
             out_logits_len: usize,
         ) -> i32;
+        pub fn ggml_cuda_exec_profile_set(exec: *mut c_void, level: i32) -> i32;
+        pub fn ggml_cuda_exec_profile_phase(exec: *const c_void, phase: i32) -> f64;
+        pub fn ggml_cuda_exec_profile_op(
+            exec: *const c_void,
+            index: i32,
+            ms: *mut f64,
+            calls: *mut i64,
+        ) -> *const std::ffi::c_char;
     }
 }
 
@@ -374,6 +382,37 @@ impl Drop for CudaDecoderKvCache {
         unsafe { ffi::ggml_cuda_exec_kv_destroy(self.handle.as_ptr()) }
     }
 }
+
+/// What the native bridge measures while a profile is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CudaProfileLevel {
+    /// No timers (the default).
+    Off,
+    /// Wall time of each phase of an evaluation; the GPU work runs as usual.
+    Phases,
+    /// Phases, plus every graph node run alone and synchronized. Slower than a
+    /// normal evaluation (no overlap, no fusion): good for shares, not for speed.
+    Ops,
+}
+
+/// Milliseconds accumulated since [`CudaDecoderExecutor::start_profile`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CudaProfile {
+    /// `(phase, milliseconds)` in execution order.
+    pub phases: Vec<(&'static str, f64)>,
+    /// `(op, milliseconds, calls)`; empty below [`CudaProfileLevel::Ops`].
+    pub ops: Vec<(String, f64, u64)>,
+}
+
+#[cfg(ggml_cuda_exec_native)]
+const PROFILE_PHASES: [&str; 6] = [
+    "build_graph",
+    "alloc_graph",
+    "upload_inputs",
+    "gpu_compute",
+    "download_logits",
+    "check_and_copy",
+];
 
 impl CudaDecoderKvCache {
     pub fn len(&self) -> usize {
@@ -492,6 +531,72 @@ impl CudaDecoderExecutor {
         #[cfg(not(ggml_cuda_exec_native))]
         {
             None
+        }
+    }
+
+    /// Sets the profile level and clears the accumulated times.
+    pub fn start_profile(&self, level: CudaProfileLevel) -> Result<(), CudaDecoderError> {
+        #[cfg(ggml_cuda_exec_native)]
+        {
+            let level = match level {
+                CudaProfileLevel::Off => 0,
+                CudaProfileLevel::Phases => 1,
+                CudaProfileLevel::Ops => 2,
+            };
+            // SAFETY: `self.inner.handle` is live; the executor is thread-bound (`!Sync`).
+            let status =
+                unsafe { ffi::ggml_cuda_exec_profile_set(self.inner.handle.as_ptr(), level) };
+            if status != 0 {
+                return Err(map_status(status, self.inner.device));
+            }
+            Ok(())
+        }
+        #[cfg(not(ggml_cuda_exec_native))]
+        {
+            let _ = level;
+            Err(CudaDecoderError::ExecutorUnavailable)
+        }
+    }
+
+    /// Reads the accumulated times without clearing them.
+    pub fn profile(&self) -> Result<CudaProfile, CudaDecoderError> {
+        #[cfg(ggml_cuda_exec_native)]
+        {
+            let handle = self.inner.handle.as_ptr();
+            // SAFETY: live handle; the index is range-checked by the bridge.
+            let phases = PROFILE_PHASES
+                .iter()
+                .enumerate()
+                .map(|(i, &name)| {
+                    (name, unsafe {
+                        ffi::ggml_cuda_exec_profile_phase(handle, i as i32)
+                    })
+                })
+                .collect();
+            let mut ops = Vec::new();
+            loop {
+                let (mut ms, mut calls) = (0.0f64, 0i64);
+                // SAFETY: live handle and valid out-pointers; a non-null result is a
+                // NUL-terminated string with static lifetime in the native library.
+                let label = unsafe {
+                    let p = ffi::ggml_cuda_exec_profile_op(
+                        handle,
+                        ops.len() as i32,
+                        &mut ms,
+                        &mut calls,
+                    );
+                    if p.is_null() {
+                        break;
+                    }
+                    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                };
+                ops.push((label, ms, calls.max(0) as u64));
+            }
+            Ok(CudaProfile { phases, ops })
+        }
+        #[cfg(not(ggml_cuda_exec_native))]
+        {
+            Err(CudaDecoderError::ExecutorUnavailable)
         }
     }
 

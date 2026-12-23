@@ -16,7 +16,10 @@
 //         [--prompt 128] [--gen 128] [--reps 5] [--ctx N] [--ubatch N]
 //         [--load-mode auto|none|mmap|mlock|mmap+mlock|dio]
 //         [--poll 0..100] [--prio -1..3] [--strict-cpu]
-//         [--dump-logits FILE] [--verbose]
+//         [--ngl N] [--warmup N] [--dump-logits FILE] [--verbose]
+//
+// --ngl N > 0 (GPU builds, see ../gpu/README.md) puts N layers, the KV cache and every op on the
+// GPU; the default 0 keeps the CPU-only behaviour of the CPU benchmark.
 
 #include "llama.h"
 #include "ggml-cpu.h"
@@ -46,6 +49,8 @@ struct Options {
     int prompt = 128;
     int gen = 128;
     int reps = 5;
+    int warmup = 1;
+    int ngl = 0;     // 0 = CPU only
     int ctx = 0;     // 0 = prompt + gen
     int ubatch = 0;  // 0 = max(512, prompt)
     std::string load_mode = "auto";  // llama_model_params.load_mode (auto = llama.cpp's default)
@@ -63,7 +68,8 @@ struct Options {
     std::fprintf(stderr,
                  "usage: %s MODEL.gguf [--threads N] [--kv f16|f32] [--fa on|off|auto] [--prompt N] [--gen N]\n"
                  "          [--reps N] [--ctx N] [--ubatch N] [--load-mode auto|none|mmap|mlock|mmap+mlock|dio]\n"
-                 "          [--poll 0..100] [--prio -1..3] [--strict-cpu] [--dump-logits FILE] [--verbose]\n",
+                 "          [--poll 0..100] [--prio -1..3] [--strict-cpu] [--ngl N] [--warmup N]\n"
+                 "          [--dump-logits FILE] [--verbose]\n",
                  argv0);
     std::exit(2);
 }
@@ -82,6 +88,8 @@ Options parse(int argc, char ** argv) {
         else if (a == "--prompt") o.prompt = std::atoi(next().c_str());
         else if (a == "--gen") o.gen = std::atoi(next().c_str());
         else if (a == "--reps") o.reps = std::atoi(next().c_str());
+        else if (a == "--warmup") o.warmup = std::atoi(next().c_str());
+        else if (a == "--ngl") o.ngl = std::atoi(next().c_str());
         else if (a == "--ctx") o.ctx = std::atoi(next().c_str());
         else if (a == "--ubatch") o.ubatch = std::atoi(next().c_str());
         else if (a == "--load-mode") o.load_mode = next();
@@ -94,7 +102,7 @@ Options parse(int argc, char ** argv) {
         else if (o.model.empty()) o.model = a;
         else usage(argv[0]);
     }
-    if (o.model.empty() || o.prompt < 1 || o.gen < 0 || o.reps < 1 || o.threads < 1) usage(argv[0]);
+    if (o.model.empty() || o.prompt < 1 || o.gen < 0 || o.reps < 1 || o.threads < 1 || o.warmup < 1 || o.ngl < 0) usage(argv[0]);
     if (o.kv != "f16" && o.kv != "f32") usage(argv[0]);
     static const char * const load_modes[] = {"auto", "none", "mmap", "mlock", "mmap+mlock", "dio"};
     if (std::find(std::begin(load_modes), std::end(load_modes), o.load_mode) == std::end(load_modes)) usage(argv[0]);
@@ -202,7 +210,8 @@ int main(int argc, char ** argv) {
     llama_backend_init();
 
     llama_model_params mp = llama_model_default_params();
-    mp.n_gpu_layers = 0;
+    mp.n_gpu_layers = o.ngl;
+    if (o.ngl > 0 && !llama_supports_gpu_offload()) fail("--ngl needs a GPU build of llama.cpp and a visible GPU");
     if (o.load_mode != "auto") mp.load_mode = llama_load_mode_from_str(o.load_mode.c_str());
     llama_model * model = llama_model_load_from_file(o.model.c_str(), mp);
     if (!model) fail("failed to load model");
@@ -224,8 +233,8 @@ int main(int argc, char ** argv) {
                          : o.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED
                                          : LLAMA_FLASH_ATTN_TYPE_AUTO;
     cp.no_perf = true;
-    cp.offload_kqv = false;
-    cp.op_offload = false;
+    cp.offload_kqv = o.ngl > 0;
+    cp.op_offload = o.ngl > 0;
 
     llama_context * ctx = llama_init_from_model(model, cp);
     if (!ctx) fail("failed to create context");
@@ -246,6 +255,7 @@ int main(int argc, char ** argv) {
 
     // Warmup (untimed), keeping its logits for --dump-logits.
     RunResult warm = run_once(ctx, o, n_vocab, true);
+    for (int i = 1; i < o.warmup; ++i) run_once(ctx, o, n_vocab, false);
 
     std::vector<double> prefill, decode;
     std::vector<llama_token> generated;
@@ -274,10 +284,10 @@ int main(int argc, char ** argv) {
           (o.strict_cpu ? " strict" : "");
     const char * fa_used = o.fa == "on" ? "on" : o.fa == "off" ? "off" : "auto";
     std::printf("{\"engine\": \"llama.cpp\", \"config\": {\"model\": \"%s\", \"weights\": \"f32\", \"kv_cache_type\": \"%s\", "
-                "\"flash_attn\": \"%s\", \"n_ctx\": %u, \"n_batch\": %u, \"n_ubatch\": %u, \"load_mode\": \"%s\", \"threadpool\": \"%s\", \"prompt_tokens\": %d, "
+                "\"flash_attn\": \"%s\", \"n_ctx\": %u, \"n_batch\": %u, \"n_ubatch\": %u, \"load_mode\": \"%s\", \"threadpool\": \"%s\", \"n_gpu_layers\": %d, \"warmup\": %d, \"prompt_tokens\": %d, "
                 "\"decode_tokens\": %d, \"OMP_WAIT_POLICY\": \"%s\", \"GOMP_SPINCOUNT\": \"%s\", \"build\": \"%s\", \"system_info\": \"%s\"}, \"threads\": %d, ",
                 o.model.c_str(), o.kv.c_str(), fa_used, llama_n_ctx(ctx), llama_n_batch(ctx), llama_n_ubatch(ctx),
-                o.load_mode.c_str(), pool_desc.c_str(),
+                o.load_mode.c_str(), pool_desc.c_str(), o.ngl, o.warmup,
                 o.prompt, o.gen, omp_wait.c_str(), gomp_spin.c_str(), LLAMA_COMMIT_STR, llama_print_system_info(), o.threads);
     std::printf("\"prefill_tok_s\": %s, \"decode_tok_s\": %s, \"median_prefill_tok_s\": %.3f, \"median_decode_tok_s\": %.3f, ",
                 json_array(prefill).c_str(), json_array(decode).c_str(), median(prefill), median(decode));
